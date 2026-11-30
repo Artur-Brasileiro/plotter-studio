@@ -509,3 +509,172 @@ export function withGeometries(doc: PlotDocument, geoms: ReadonlyMap<DrawingId, 
   }
   return changed ? { drawings } : doc;
 }
+
+// ------------------------------------------------------------------ borracha
+
+/** Pedaço que sobra da borracha menor que isto (mm na mesa) não fica: viraria um pingo de tinta */
+export const ERASE_MIN_PIECE_MM = 0.05;
+
+/** Distância de p até o trecho a–b */
+function distToSegment(p: Vec, a: Vec, b: Vec): number {
+  const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+  const t = l2 > 0 ? Math.min(1, Math.max(0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2)) : 0;
+  return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+}
+
+/** O pedaço [ta, tb] de um trecho que começa em `a0` (de Casteljau, exato), com o ponto onde ele começa. */
+function subSegment(a0: Vec, s: Segment, ta: number, tb: number): { start: Vec; seg: Segment } {
+  let p0 = a0, seg = s;
+  if (tb < 1) seg = splitSegment(p0, seg, tb)[0];
+  if (ta > 0) {
+    const [l, r] = splitSegment(p0, seg, ta / tb);
+    p0 = l.to;
+    seg = r;
+  }
+  return { start: p0, seg };
+}
+
+/**
+ * Borracha: apaga dos subcaminhos `indices` tudo o que fica a menos de `radius` do rastro da borracha
+ * (`brush`: os pontos por onde o mouse passou, em mm da CENA; a borracha é um círculo arrastado de um
+ * ponto ao outro). `m` leva as coordenadas do desenho para a cena.
+ *
+ * O corte é exato na curva: acha a borda do rastro por bisseção no parâmetro do trecho e divide a curva
+ * ali (o parâmetro é o mesmo antes e depois da matriz). O que sobra de cada traço vira um ou mais traços
+ * abertos, no lugar dele; um laço apagado num ponto só vira um traço aberto que dá a volta.
+ * Sobra menor que `ERASE_MIN_PIECE_MM` some. Traço inteiro dentro da borracha some.
+ *
+ * Devolve a geometria nova (a MESMA, se nada foi apagado) e, para cada subcaminho que mudou, em quantos
+ * subcaminhos ele virou (0 = sumiu), para quem guarda estado por traço acompanhar a nova numeração.
+ */
+export function eraseSubpaths(
+  g: Geometry,
+  m: Mat2D,
+  indices: Iterable<number>,
+  brush: readonly Vec[],
+  radius: number,
+): { geometry: Geometry; pieces: Map<number, number> } {
+  const pieces = new Map<number, number>();
+  if (brush.length === 0 || !(radius > 0)) return { geometry: g, pieces };
+  // o rastro como trechos (um ponto só = um círculo)
+  const caps: [Vec, Vec][] = brush.length === 1 ? [[brush[0], brush[0]]] : brush.slice(1).map((p, k) => [brush[k], p]);
+  let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+  for (const p of brush) {
+    bx0 = Math.min(bx0, p.x - radius);
+    by0 = Math.min(by0, p.y - radius);
+    bx1 = Math.max(bx1, p.x + radius);
+    by1 = Math.max(by1, p.y + radius);
+  }
+  const replaced = new Map<number, SubPath[]>();
+  for (const index of new Set(indices)) {
+    const local = g.subpaths[index];
+    if (!local || local.segments.length === 0) continue;
+    const scene = transformGeometry({ subpaths: [local] }, m).subpaths[0];
+    const box = controlBBox({ subpaths: [scene] });
+    if (box.maxX < bx0 || box.minX > bx1 || box.maxY < by0 || box.minY > by1) continue;
+    // só os pedaços do rastro que chegam perto deste traço
+    const near = caps.filter(([a, b]) => Math.max(a.x, b.x) + radius >= box.minX && Math.min(a.x, b.x) - radius <= box.maxX && Math.max(a.y, b.y) + radius >= box.minY && Math.min(a.y, b.y) - radius <= box.maxY);
+    if (near.length === 0) continue;
+    const inside = (p: Vec) => {
+      for (const [a, b] of near) if (distToSegment(p, a, b) < radius) return true;
+      return false;
+    };
+    // por trecho: os intervalos de t que FICAM
+    let erased = false;
+    const keep: [number, number][][] = scene.segments.map((s, i) => {
+      const a = segStart(scene, i);
+      const len = s.kind === "line" ? Math.hypot(s.to.x - a.x, s.to.y - a.y) : Math.hypot(s.c1.x - a.x, s.c1.y - a.y) + Math.hypot(s.c2.x - s.c1.x, s.c2.y - s.c1.y) + Math.hypot(s.to.x - s.c2.x, s.to.y - s.c2.y);
+      const n = Math.min(4000, Math.max(2, Math.ceil(len / Math.max(radius / 3, 0.01))));
+      const at = (t: number) => inside(pointOnSegment(scene, i, t));
+      /** A borda entre t0 (com o estado `in0`) e t1, por bisseção */
+      const edge = (t0: number, t1: number, in0: boolean) => {
+        let lo = t0, hi = t1;
+        for (let it = 0; it < 48 && hi - lo > 1e-12; it++) {
+          const mid = (lo + hi) / 2;
+          if (at(mid) === in0) lo = mid;
+          else hi = mid;
+        }
+        return (lo + hi) / 2;
+      };
+      const out: [number, number][] = [];
+      let prevT = 0, prevIn = at(0);
+      let from: number | undefined = prevIn ? undefined : 0;
+      for (let k = 1; k <= n; k++) {
+        const t = k / n;
+        const now = at(t);
+        if (now !== prevIn) {
+          const e = edge(prevT, t, prevIn);
+          if (now) {
+            if (from !== undefined && e > from) out.push([from, e]);
+            from = undefined;
+          } else from = e;
+        }
+        prevT = t;
+        prevIn = now;
+      }
+      if (from !== undefined) out.push([from, 1]);
+      if (!(out.length === 1 && out[0][0] === 0 && out[0][1] === 1)) erased = true;
+      return out;
+    });
+    if (!erased) continue;
+    // junta os intervalos em pedaços contínuos: um pedaço segue para o trecho seguinte se termina em 1 e o próximo começa em 0
+    type Run = { i: number; a: number; b: number }[];
+    const runs: Run[] = [];
+    let run: Run | undefined;
+    keep.forEach((list, i) => {
+      for (const [a, b] of list) {
+        const last = run?.[run.length - 1];
+        if (run && last && last.i === i - 1 && last.b === 1 && a === 0) run.push({ i, a, b });
+        else {
+          if (run) runs.push(run);
+          run = [{ i, a, b }];
+        }
+        if (b < 1) {
+          runs.push(run);
+          run = undefined;
+        }
+      }
+    });
+    if (run) runs.push(run);
+    // laço: o pedaço do fim continua no do começo (a volta passa pelo ponto de partida)
+    const n = scene.segments.length;
+    if (local.closed && runs.length > 1) {
+      const first = runs[0][0], lastRun = runs[runs.length - 1], last = lastRun[lastRun.length - 1];
+      if (first.i === 0 && first.a === 0 && last.i === n - 1 && last.b === 1) runs[0] = [...(runs.pop() as Run), ...runs[0]];
+    }
+    const lengthOf = (r: Run) => {
+      let L = 0;
+      for (const { i, a, b } of r) {
+        let p = pointOnSegment(scene, i, a);
+        for (let k = 1; k <= 8; k++) {
+          const q = pointOnSegment(scene, i, a + ((b - a) * k) / 8);
+          L += Math.hypot(q.x - p.x, q.y - p.y);
+          p = q;
+        }
+      }
+      return L;
+    };
+    const out: SubPath[] = [];
+    for (const r of runs) {
+      if (lengthOf(r) < ERASE_MIN_PIECE_MM) continue;
+      let start: Vec | undefined;
+      const segments: Segment[] = [];
+      for (const { i, a, b } of r) {
+        const piece = subSegment(segStart(local, i), local.segments[i], a, b);
+        if (!start) start = piece.start;
+        segments.push(piece.seg);
+      }
+      out.push({ start: start!, segments, closed: false });
+    }
+    replaced.set(index, out);
+    pieces.set(index, out.length);
+  }
+  if (replaced.size === 0) return { geometry: g, pieces };
+  const subpaths: SubPath[] = [];
+  g.subpaths.forEach((sp, i) => {
+    const r = replaced.get(i);
+    if (r) subpaths.push(...r);
+    else subpaths.push(sp);
+  });
+  return { geometry: { subpaths }, pieces };
+}

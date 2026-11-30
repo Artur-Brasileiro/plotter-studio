@@ -22,7 +22,7 @@ export function createHelpDialog(): { open(): void } {
       step(
         "1",
         "Desenho",
-        "Traga o que você quer plotar com o botão “Trazer desenho”: uma imagem (PNG ou JPG, que vira traço de caneta ali mesmo), um arquivo SVG, ou um texto.",
+        "Traga o que você quer plotar com o botão “Trazer desenho”: uma imagem (PNG ou JPG, que vira traço de caneta ali mesmo), um arquivo SVG, um texto, ou um G-code feito em outro programa (ele vira desenho, que dá para mover e ajustar).",
         list(
           "Imagem: escolha o tipo na tela que abre. Traço para desenho que já é de linhas, Preto e branco para nanquim e gravura, Ilustração para pintura ou desenho colorido, Foto para fotografia.",
           "Imagem com mais de uma cor: na mesma tela, “Cores da imagem” mostra as cores que o programa achou, e você escolhe a caneta de cada uma. O tempo de máquina aparece no rodapé, e muda a cada ajuste.",
@@ -30,7 +30,8 @@ export function createHelpDialog(): { open(): void } {
           "Tudo o que está na mesa aparece na lista “Na mesa”. Clique numa linha da lista, ou no próprio desenho, para mover, girar ou mudar o tamanho; “Soltar” deixa de selecionar. “Encaixar na folha” faz ele ocupar o máximo possível.",
           "Puxar um canto aumenta ou diminui o desenho por igual, sem deformar. Ao girar, ele encaixa sozinho quando chega perto de ficar reto; para um ângulo exato, digite em “Ângulo”. “Endireitar” volta ao ângulo 0.",
           "Uma imagem com várias canetas é um desenho só, com uma camada por caneta: as camadas andam sempre juntas. Em “Camadas” você troca a caneta de cada uma, apaga traços dela ou tira a camada inteira.",
-          "Sobrou um traço que você não quer? Use “Apagar traços” na camada (ou dê dois cliques no desenho), clique nos traços para marcar e aperte Delete.",
+          "Para mexer nas linhas, use “Editar traços” na camada (ou dê dois cliques no desenho). Lá: Marcar (clique e Delete apaga), Cortar (divide uma linha num ponto), Mover (arrasta os marcados) e Borracha (passe por cima: some só o pedaço que ela tocar). Os botões de caneta pintam os marcados com outra cor.",
+          "Para guardar a mesa do jeito que está, use “Meus trabalhos” (o ícone de quadradinhos na barra de cima) ou Ctrl+S. Lá você dá nome, abre de novo, faz uma cópia para mexer sem estragar o original, e baixa um arquivo de backup.",
         ),
       ),
       step(

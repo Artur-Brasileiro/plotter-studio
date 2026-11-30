@@ -75,7 +75,9 @@ export function editStrokesOfSelection(store: Store, focusId?: DrawingId): void 
 export interface BringActions {
   pickSvg(): void;
   pickImage(): void;
+  pickGcode?(): void;
   writeText?(): void;
+  openWorks?(): void;
 }
 
 /**
@@ -115,6 +117,8 @@ export function createPropertiesPanel(store: Store, bring?: BringActions): HTMLE
           h("button", { class: "choice", onclick: () => bring.pickImage() }, h("strong", null, "Imagem PNG ou JPG"), h("span", null, "Vira traço aqui mesmo: linha única e hachura.")),
           h("button", { class: "choice", onclick: () => bring.pickSvg() }, h("strong", null, "Arquivo SVG"), h("span", null, "Desenho que já está em vetor (Inkscape, Illustrator).")),
           ...(bring.writeText ? [h("button", { class: "choice", onclick: () => bring.writeText!() }, h("strong", null, "Texto"), h("span", null, "Letras de traço único: a caneta escreve com uma linha só."))] : []),
+          ...(bring.pickGcode ? [h("button", { class: "choice", onclick: () => bring.pickGcode!() }, h("strong", null, "Arquivo G-code"), h("span", null, "Feito em outro programa: vira desenho, que dá para mover e ajustar."))] : []),
+          ...(bring.openWorks ? [h("button", { class: "choice", onclick: () => bring.openWorks!() }, h("strong", null, "Meus trabalhos"), h("span", null, "Um trabalho que você guardou antes."))] : []),
         ]
       : [];
 

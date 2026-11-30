@@ -88,6 +88,12 @@ Regras que não podem quebrar ao mexer aqui: o gerador nunca escreve `G0` com a 
 - A cor do papel (`src/ui/paper.ts`) é só da tela: a mesa, a vetorização e a tela Editar traços (`src/ui/strokeEditor.ts`, com o núcleo em `src/core/strokeEdit.ts`: apagar; pintar = passar os traços marcados para outra caneta, que vira uma camada do mesmo conjunto, `applyStrokeEdits`; cortar uma linha num ponto, `cutSubpath`, exato também nas curvas; mover os marcados, `translateSubpaths`; o desfazer da tela guarda fotos do estado) pintam a folha com ela. O G-code não muda.
 - Imagens de terceiros não vão para o repositório: as fixtures são formas sintéticas.
 
+## Entradas e galeria
+
+- `src/core/gcodeImport.ts`: G-code feito por fora vira desenho (`parseGcode` → geometria em mm da máquina; `placeGcode` põe na mesa como um bloco). A caneta desce pelo Z, pelo M3/M5 (S0 = em cima) ou, sem comando de caneta, em todo G1; G0 nunca risca. Arquivo do próprio Plotter Studio: cruzes de registro e aquecimento ficam de fora e a correção da ponta é desfeita. A tela é `importGcodeFiles` em `src/ui/importer.ts`.
+- "Meus trabalhos": `src/core/works.ts` (puro: nomes, impressão digital da mesa, arquivo de trabalho), `src/storage/worksStore.ts` (IndexedDB: ficha `work-meta:` e desenhos `work-doc:`), tela `src/ui/works/worksDialog.ts` (Ctrl+S guarda; o trabalho aberto fica anotado no localStorage `plotter-studio:work`).
+- Borracha da tela Editar traços: `eraseSubpaths` em `src/core/strokeEdit.ts` (corte exato na curva).
+
 ## Texto (v3)
 
 - `src/core/text/`: fontes Hershey de traço único (`fontData.ts` é gerado dos arquivos .jhf; uso livre, com o reconhecimento que está no topo do arquivo). `hershey.ts` monta o texto como geometria: acentos do português compostos (letra + sinal), alinhamento, entrelinha e curvas suaves (vértice de curva vira Bézier, canto continua vivo). A tela é `src/ui/textDialog.ts`. O texto vira um desenho comum; não é reeditável depois de colocado na mesa.

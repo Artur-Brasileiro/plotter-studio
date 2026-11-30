@@ -7,6 +7,8 @@ import {
   applyStrokeEdits,
   cutGeometry,
   cutSubpath,
+  eraseSubpaths,
+  ERASE_MIN_PIECE_MM,
   nearestOnSubpath,
   pointOnSegment,
   polylineLength,
@@ -438,5 +440,95 @@ describe("mover traços", () => {
     expect(after.drawings[0].geometry).toBe(g);
     expect(after.drawings[0].localBBox.maxY).toBe(20);
     expect(withGeometries(before, new Map([["d1", three]]))).toBe(before);
+  });
+});
+
+describe("eraseSubpaths: a borracha", () => {
+  const line = (x0: number, y0: number, x1: number, y1: number): SubPath => ({ start: { x: x0, y: y0 }, segments: [{ kind: "line", to: { x: x1, y: y1 } }], closed: false });
+  const ends = (sp: SubPath) => [sp.start, sp.segments[sp.segments.length - 1].to].map((p) => [Math.round(p.x * 1e6) / 1e6, Math.round(p.y * 1e6) / 1e6]);
+
+  it("um clique no meio de uma reta: sobram dois pedaços, cortados exatamente na borda da borracha", () => {
+    const g: Geometry = { subpaths: [line(0, 0, 100, 0)] };
+    const r = eraseSubpaths(g, IDENTITY, [0], [{ x: 50, y: 0 }], 5);
+    expect(r.geometry.subpaths.map(ends)).toEqual([
+      [[0, 0], [45, 0]],
+      [[55, 0], [100, 0]],
+    ]);
+    expect(r.pieces.get(0)).toBe(2);
+  });
+
+  it("arrastar atravessando a reta: o rastro inteiro apaga", () => {
+    const g: Geometry = { subpaths: [line(0, 0, 100, 0)] };
+    const r = eraseSubpaths(g, IDENTITY, [0], [{ x: 30, y: -10 }, { x: 50, y: 10 }], 2);
+    const [a, b] = r.geometry.subpaths.map(ends);
+    // o rastro cruza o eixo em x = 40, inclinado 45°: a borda fica a 2·√2 de x = 40
+    expect(a[1][0]).toBeCloseTo(40 - 2 * Math.SQRT2, 6);
+    expect(b[0][0]).toBeCloseTo(40 + 2 * Math.SQRT2, 6);
+  });
+
+  it("traço inteiro embaixo da borracha some; longe dela, nada muda (a mesma geometria)", () => {
+    const g: Geometry = { subpaths: [line(0, 0, 4, 0), line(0, 50, 10, 50)] };
+    const r = eraseSubpaths(g, IDENTITY, [0, 1], [{ x: 2, y: 0 }], 5);
+    expect(r.geometry.subpaths).toHaveLength(1);
+    expect(r.geometry.subpaths[0]).toBe(g.subpaths[1]);
+    expect(r.pieces.get(0)).toBe(0);
+    expect(eraseSubpaths(g, IDENTITY, [0, 1], [{ x: 200, y: 200 }], 5).geometry).toBe(g);
+  });
+
+  it("só mexe nos traços pedidos (os de outra camada, ou já apagados, ficam)", () => {
+    const g: Geometry = { subpaths: [line(0, 0, 100, 0), line(0, 1, 100, 1)] };
+    const r = eraseSubpaths(g, IDENTITY, [1], [{ x: 50, y: 0 }], 5);
+    expect(r.geometry.subpaths[0]).toBe(g.subpaths[0]);
+    expect(r.geometry.subpaths).toHaveLength(3);
+  });
+
+  it("sobra menor que um pingo some", () => {
+    const g: Geometry = { subpaths: [line(0, 0, 10, 0)] };
+    const r = eraseSubpaths(g, IDENTITY, [0], [{ x: 10, y: 0 }], 10 - ERASE_MIN_PIECE_MM / 2);
+    expect(r.geometry.subpaths).toHaveLength(0);
+  });
+
+  it("laço apagado num ponto vira um traço aberto que dá a volta inteira", () => {
+    const sq: SubPath = {
+      start: { x: 0, y: 0 },
+      segments: [
+        { kind: "line", to: { x: 10, y: 0 } },
+        { kind: "line", to: { x: 10, y: 10 } },
+        { kind: "line", to: { x: 0, y: 10 } },
+        { kind: "line", to: { x: 0, y: 0 } },
+      ],
+      closed: true,
+    };
+    const r = eraseSubpaths({ subpaths: [sq] }, IDENTITY, [0], [{ x: 5, y: 0 }], 1);
+    expect(r.geometry.subpaths).toHaveLength(1);
+    const sp = r.geometry.subpaths[0];
+    expect(sp.closed).toBe(false);
+    expect(ends(sp)).toEqual([
+      [6, 0],
+      [4, 0],
+    ]);
+    expect(polylineLength(sceneStrokes(createDrawing("d", "q", { subpaths: [sp] }, IDENTITY))[0].points)).toBeCloseTo(40 - 2, 6);
+  });
+
+  it("na curva o corte é exato: o que sobra continua em cima da curva, e a ponta fica na borda da borracha", () => {
+    const circle = ellipseSubPath(0, 0, 20, 20);
+    const r = eraseSubpaths({ subpaths: [circle] }, IDENTITY, [0], [{ x: 0, y: 20 }], 3);
+    const sp = r.geometry.subpaths[0];
+    expect(sp.segments.every((s) => s.kind === "cubic")).toBe(true);
+    for (const p of [sp.start, sp.segments[sp.segments.length - 1].to]) {
+      expect(Math.hypot(p.x, p.y)).toBeCloseTo(20, 3); // (a cúbica fica a ~1e-4 do círculo de verdade)
+      expect(Math.hypot(p.x - 0, p.y - 20)).toBeCloseTo(3, 6);
+    }
+  });
+
+  it("desenho com escala e posição: a borracha (em mm da mesa) apaga no lugar certo", () => {
+    const m: Mat2D = multiply(translation(100, 100), scaling(2));
+    const g: Geometry = { subpaths: [line(0, 0, 50, 0)] }; // na mesa: de (100,100) a (200,100)
+    const r = eraseSubpaths(g, m, [0], [{ x: 150, y: 100 }], 10);
+    // na mesa sobra até 140 e a partir de 160: no desenho, 20 e 30
+    expect(r.geometry.subpaths.map(ends)).toEqual([
+      [[0, 0], [20, 0]],
+      [[30, 0], [50, 0]],
+    ]);
   });
 });

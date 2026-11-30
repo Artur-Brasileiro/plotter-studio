@@ -10,6 +10,7 @@ import { CanvasView } from "./ui/canvasView";
 import { DrawingObject } from "./ui/drawingObject";
 import { h, toast } from "./ui/dom";
 import { createHelpDialog } from "./ui/helpDialog";
+import { installWorks } from "./ui/works/worksDialog";
 import { createMenu, installImport } from "./ui/importer";
 import { onPaperChange } from "./ui/paper";
 import { createPaperPicker } from "./ui/paperPicker";
@@ -99,6 +100,7 @@ const bringMenu = createMenu("Trazer desenho", [
   { label: "Imagem PNG ou JPG", hint: "Vira traço aqui mesmo: linha única e hachura", action: importer.pickImage },
   { label: "Arquivo SVG", hint: "Desenho que já está em vetor", action: importer.pickSvg },
   { label: "Texto", hint: "Letras de traço único: a caneta escreve com uma linha só", action: writeText },
+  { label: "Arquivo G-code", hint: "Feito em outro programa: vira desenho para mover e ajustar", action: importer.pickGcode },
 ]);
 // Em tela estreita os rótulos com "lbl" somem e fica o ícone (o nome continua no title e no aria-label):
 // com a máquina conectada a barra ganha Emergência, Desconectar e o estado, e não pode quebrar em duas linhas.
@@ -111,6 +113,15 @@ const gearIcon = () =>
     innerHTML:
       '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   });
+// pastas desenhadas (a galeria "Meus trabalhos")
+const worksIcon = () =>
+  h("span", {
+    class: "ico",
+    "aria-hidden": "true",
+    innerHTML:
+      '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="1"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1"/></svg>',
+  });
+const works = installWorks(store, status);
 const undoBtn = h("button", { "aria-label": "Desfazer", onclick: () => store.undo() }, "↶", lbl(" Desfazer"));
 const redoBtn = h("button", { "aria-label": "Refazer", onclick: () => store.redo() }, "↷", lbl(" Refazer"));
 const settings = createSettingsDialog(store);
@@ -126,6 +137,7 @@ const editTool = <T extends HTMLElement>(el: T): T => {
 };
 layout.toolbar.append(
   editTool(bringMenu),
+  editTool(h("button", { title: "Meus trabalhos: guardar a mesa com um nome, abrir, fazer cópia (Ctrl+S guarda)", "aria-label": "Meus trabalhos", onclick: () => works.open() }, worksIcon(), lbl(" Meus trabalhos"))),
   editTool(h("span", { class: "sep" })),
   editTool(undoBtn),
   editTool(redoBtn),
@@ -167,7 +179,7 @@ planner.subscribe((plan) => {
 overlay.setPlan(planner.plan, store.state.job.speedMode === "fixed");
 
 const side = new SidePanel(layout.side);
-side.addTab("props", "Desenho", createPropertiesPanel(store, { ...importer, writeText }));
+side.addTab("props", "Desenho", createPropertiesPanel(store, { ...importer, writeText, openWorks: () => works.open() }));
 side.addTab(
   "job",
   "Conferir",
@@ -262,7 +274,22 @@ restoreSession()
     console.warn(e);
     toast("A sessão salva estava corrompida e foi ignorada.", "warn", 9000);
   })
-  .finally(() => startAutosave(store, { onError: (e) => console.warn("autosave falhou", e) }));
+  .finally(() => {
+    works.afterRestore();
+    startAutosave(store, { onError: (e) => console.warn("autosave falhou", e) });
+  });
+// Ctrl+S guarda a mesa em Meus trabalhos (e não abre o "salvar página" do navegador). Com outra tela
+// aberta por cima (editar traços, vetorizar), não faz nada: o que está lá ainda não chegou à mesa.
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || (e.key !== "s" && e.key !== "S")) return;
+    e.preventDefault();
+    if (document.querySelector("dialog[open]:not(.works)")) return;
+    works.quickSave();
+  },
+  { capture: true },
+);
 
 // tela de vetorização (imagem → traço): carregada sob demanda, porque é a parte mais pesada
 openTracer = (file) => {
@@ -273,4 +300,4 @@ openTracer = (file) => {
 };
 
 // acesso pelo console do navegador, para depurar
-Object.assign(window, { plotter: { store, canvas, view, planner, side, session, sounds, openTracer: (f: File) => openTracer(f) } });
+Object.assign(window, { plotter: { store, canvas, view, planner, side, session, sounds, works, openTracer: (f: File) => openTracer(f) } });

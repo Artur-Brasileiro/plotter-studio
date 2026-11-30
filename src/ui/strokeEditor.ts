@@ -7,6 +7,7 @@ import type { Store } from "../core/store";
 import {
   applyStrokeEdits,
   cutGeometry,
+  eraseSubpaths,
   nearestOnSubpath,
   sceneDeltaToLocal,
   sceneStrokes,
@@ -29,6 +30,19 @@ const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 160;
 /** Parou de aproximar ou de arrastar há este tempo (ms): o desenho é repintado nítido na vista nova. */
 const SETTLE_MS = 140;
+/** Tamanho da borracha (diâmetro em mm no papel): limites e o que fica guardado no navegador */
+const ERASER_MIN = 0.5;
+const ERASER_MAX = 30;
+const ERASER_KEY = "plotter-studio:eraser";
+function loadEraserMm(): number {
+  try {
+    const v = Number(localStorage.getItem(ERASER_KEY));
+    if (v >= ERASER_MIN && v <= ERASER_MAX) return v;
+  } catch {
+    /* sem armazenamento */
+  }
+  return 4;
+}
 
 /** O desenho (ou só os subcaminhos que `keep` aceitar) como caminho do canvas, nas coordenadas do próprio desenho. */
 function pathOf(g: Geometry, keep?: (subpath: number) => boolean): Path2D {
@@ -203,8 +217,13 @@ export function openStrokeEditor(store: Store, ids: readonly DrawingId[], focusI
   let settle: ReturnType<typeof setTimeout> | undefined;
   let pointer: { x: number; y: number } | undefined; // última posição do mouse no palco (px)
   let rect: { x0: number; y0: number; x1: number; y1: number; unmark: boolean } | undefined; // em mm da cena
-  /** Ferramenta: marcar (clique e retângulo), cortar (tesoura) ou mover os marcados */
-  type Tool = "mark" | "cut" | "move";
+  /** Ferramenta: marcar (clique e retângulo), cortar (tesoura), mover os marcados ou apagar com a borracha */
+  type Tool = "mark" | "cut" | "move" | "erase";
+  const TOOLS: readonly Tool[] = ["mark", "cut", "move", "erase"];
+  /** Diâmetro da borracha (mm no papel) */
+  let eraserMm = loadEraserMm();
+  /** Borracha: por onde o mouse passou neste arraste (mm da cena) */
+  let eraseTrail: Vec[] | undefined;
   let tool: Tool = "mark";
   /** Tesoura: onde o clique cortaria o traço embaixo do mouse (mm da cena) */
   let cutAt: { i: number; seg: number; t: number; point: Vec } | undefined;
@@ -369,7 +388,35 @@ export function openStrokeEditor(store: Store, ids: readonly DrawingId[], focusI
       c.moveTo(pts[0], pts[1]);
       for (let i = 2; i < pts.length; i += 2) c.lineTo(pts[i], pts[i + 1]);
     };
-    if (dragDelta) {
+    if (tool === "erase") {
+      // o rastro da borracha: a cor do papel por cima (o que ela pegou some na hora), com um tom vermelho
+      if (eraseTrail && eraseTrail.length) {
+        c.save();
+        c.lineWidth = eraserMm;
+        c.beginPath();
+        c.moveTo(eraseTrail[0].x, eraseTrail[0].y);
+        for (const p of eraseTrail) c.lineTo(p.x, p.y);
+        if (eraseTrail.length === 1) c.lineTo(eraseTrail[0].x + 1e-3, eraseTrail[0].y);
+        c.strokeStyle = paper;
+        c.globalAlpha = 0.92;
+        c.stroke();
+        c.strokeStyle = MARK;
+        c.globalAlpha = 0.14;
+        c.stroke();
+        c.restore();
+      }
+      // a borracha embaixo do mouse, do tamanho de verdade
+      if (pointer) {
+        const at = toScene(pointer);
+        c.beginPath();
+        c.arc(at.x, at.y, eraserMm / 2, 0, Math.PI * 2);
+        c.lineWidth = 1.5 / zoom;
+        c.strokeStyle = dark ? "#ffffff" : "#14213d";
+        c.setLineDash([4 / zoom, 3 / zoom]);
+        c.stroke();
+        c.setLineDash([]);
+      }
+    } else if (dragDelta) {
       // os marcados acompanham o mouse (o lugar antigo continua aparecendo, por baixo)
       c.save();
       c.translate(dragDelta.x, dragDelta.y);
@@ -425,12 +472,13 @@ export function openStrokeEditor(store: Store, ids: readonly DrawingId[], focusI
   const count = h("p", { class: "stroke-count", "aria-live": "polite" });
   const deleteBtn = h("button", { title: "Tira do desenho os traços marcados (tecla Delete)", onclick: () => removeMarked() }, "Apagar os marcados");
   const clearBtn = h("button", { class: "quiet", title: "Tira todas as marcas (tecla Esc)", onclick: () => clearMarks() }, "Desmarcar tudo");
-  const undoBtn = h("button", { title: "Desfaz a última coisa feita nesta tela: apagar, trocar a caneta, cortar ou mover (Ctrl+Z)", onclick: () => undoRemoval() }, "↶ Desfazer");
+  const undoBtn = h("button", { title: "Desfaz a última coisa feita nesta tela: apagar, trocar a caneta, cortar, mover ou passar a borracha (Ctrl+Z)", onclick: () => undoRemoval() }, "↶ Desfazer");
   // ferramentas: o que o clique faz no desenho
   const TOOL_HINT: Record<Tool, string> = {
     mark: "Clique num traço para marcar (fica vermelho); clique de novo para desmarcar. Arraste no vazio para marcar vários.",
     cut: "Clique num ponto de uma linha: ela é cortada ali e vira duas (a bolinha mostra onde). Depois, marque um dos pedaços para apagar ou pintar com outra caneta.",
     move: "Arraste um traço para movê-lo, junto com os outros marcados. As setas do teclado movem os marcados 0,5 mm (com Shift, 5 mm).",
+    erase: "Passe a borracha por cima das linhas, arrastando: some só o pedaço que ela tocar. Um clique apaga só onde está o círculo. As teclas [ e ] mudam o tamanho.",
   };
   const toolHint = h("p", { class: "hint" }, TOOL_HINT.mark);
   const toolButtons = (
@@ -438,18 +486,39 @@ export function openStrokeEditor(store: Store, ids: readonly DrawingId[], focusI
       ["mark", "Marcar", "Marcar e desmarcar traços (tecla 1)"],
       ["cut", "✂ Cortar", "Cortar uma linha num ponto (tecla 2)"],
       ["move", "✥ Mover", "Arrastar os traços marcados para outro lugar (tecla 3)"],
+      ["erase", "Borracha", "Apagar pedaços de linha passando a borracha por cima (tecla 4)"],
     ] as const
   ).map(([t, label, title]) => h("button", { class: `tool-btn${t === "mark" ? " active" : ""}`, title, "aria-pressed": String(t === "mark"), onclick: () => setTool(t) }, label));
+  // o tamanho da borracha (só aparece com ela na mão)
+  const eraserOut = h("output");
+  const eraserInput = h("input", { type: "range", min: String(ERASER_MIN), max: String(ERASER_MAX), step: "0.5", value: String(eraserMm), "aria-label": "Tamanho da borracha" });
+  const showEraser = () => (eraserOut.textContent = `${eraserMm.toLocaleString("pt-BR", { minimumFractionDigits: 1 })} mm`);
+  const setEraser = (mm: number) => {
+    eraserMm = Math.min(ERASER_MAX, Math.max(ERASER_MIN, Math.round(mm * 2) / 2));
+    eraserInput.value = String(eraserMm);
+    showEraser();
+    try {
+      localStorage.setItem(ERASER_KEY, String(eraserMm));
+    } catch {
+      /* sem armazenamento: só não lembra */
+    }
+    invalidate();
+  };
+  eraserInput.addEventListener("input", () => setEraser(Number(eraserInput.value)));
+  showEraser();
+  const eraserBox = h("label", { class: "range", hidden: true, title: "O diâmetro da borracha no papel. As teclas [ e ] diminuem e aumentam." }, h("span", null, "Tamanho da borracha"), eraserOut, eraserInput);
   function setTool(t: Tool) {
     tool = t;
     toolButtons.forEach((b, k) => {
-      const on = (["mark", "cut", "move"] as const)[k] === t;
+      const on = TOOLS[k] === t;
       b.classList.toggle("active", on);
       b.setAttribute("aria-pressed", String(on));
     });
     toolHint.textContent = TOOL_HINT[t];
     stage.classList.toggle("tool-cut", t === "cut");
     stage.classList.toggle("tool-move", t === "move");
+    stage.classList.toggle("tool-erase", t === "erase");
+    eraserBox.hidden = t !== "erase";
     cutAt = undefined;
     updateHover();
     invalidate();
@@ -601,6 +670,49 @@ export function openStrokeEditor(store: Store, ids: readonly DrawingId[], focusI
     geoms = new Map(geoms).set(s.drawingId, next);
     rebuildStrokes((id, sp) => (id !== s.drawingId || sp < s.subpath ? [sp] : sp === s.subpath ? Array.from({ length: pieces }, (_, k) => sp + k) : [sp + pieces - 1]));
   }
+  /** Borracha: apaga o que ficou embaixo do rastro (só os traços que o mouse pode pegar: da camada escolhida, não apagados). */
+  function eraseAlong(trail: readonly Vec[]) {
+    if (trail.length === 0) return;
+    const r = eraserMm / 2;
+    // os traços que passam perto do rastro, pela grade (sem olhar os 20 mil um por um)
+    const near = new Set<number>();
+    const pairs: [Vec, Vec][] = trail.length === 1 ? [[trail[0], trail[0]]] : trail.slice(1).map((p, k) => [trail[k], p]);
+    for (const [a, b] of pairs) for (const i of index.inRect(Math.min(a.x, b.x) - r, Math.min(a.y, b.y) - r, Math.max(a.x, b.x) + r, Math.max(a.y, b.y) + r, blocked)) near.add(i);
+    if (near.size === 0) return;
+    const byDrawing = new Map<DrawingId, number[]>();
+    for (const i of near) {
+      const list = byDrawing.get(strokes[i].drawingId);
+      if (list) list.push(strokes[i].subpath);
+      else byDrawing.set(strokes[i].drawingId, [strokes[i].subpath]);
+    }
+    const next = new Map(geoms);
+    /** desenho → (subcaminho antigo → em quantos virou) */
+    const counts = new Map<DrawingId, Map<number, number>>();
+    for (const dr of edited) {
+      const list = byDrawing.get(dr.id);
+      if (!list) continue;
+      const res = eraseSubpaths(next.get(dr.id)!, dr.transform, list, trail, r);
+      if (res.geometry === next.get(dr.id)) continue;
+      next.set(dr.id, res.geometry);
+      counts.set(dr.id, res.pieces);
+    }
+    if (counts.size === 0) return;
+    pushUndo();
+    // a numeração nova: cada subcaminho antigo vira os seus pedaços, na mesma ordem
+    const newIndex = new Map<DrawingId, Int32Array>();
+    for (const [id, pieces] of counts) {
+      const total = geoms.get(id)!.subpaths.length;
+      const first = new Int32Array(total + 1);
+      for (let j = 0; j < total; j++) first[j + 1] = first[j] + (pieces.get(j) ?? 1);
+      newIndex.set(id, first);
+    }
+    geoms = next;
+    rebuildStrokes((id, sp) => {
+      const first = newIndex.get(id);
+      if (!first) return [sp];
+      return Array.from({ length: first[sp + 1] - first[sp] }, (_, k) => first[sp] + k);
+    });
+  }
   /** Move os traços marcados `d` mm na cena. */
   function moveMarked(d: Vec) {
     if (d.x === 0 && d.y === 0) return;
@@ -671,7 +783,7 @@ export function openStrokeEditor(store: Store, ids: readonly DrawingId[], focusI
     const parts = [
       gone > 0 ? plural(gone, "traço apagado", "traços apagados") : "",
       moved > 0 ? `${plural(moved, "traço passou", "traços passaram")} para outra caneta` : "",
-      shaped ? "cortes e movimentos guardados" : "",
+      shaped ? "as mudanças nas linhas (corte, borracha, movimento) foram guardadas" : "",
     ].filter(Boolean);
     parts[0] = parts[0][0].toUpperCase() + parts[0].slice(1);
     toast(`${parts.join(", ")}. Se mudar de ideia, Ctrl+Z na mesa desfaz.`);
@@ -693,7 +805,8 @@ export function openStrokeEditor(store: Store, ids: readonly DrawingId[], focusI
     | { kind: "pan"; x: number; y: number; px: number; py: number }
     | { kind: "press"; x: number; y: number }
     | { kind: "rect" }
-    | { kind: "drag"; x: number; y: number };
+    | { kind: "drag"; x: number; y: number }
+    | { kind: "erase" };
   /** Tesoura: o ponto exato do traço `i` mais perto do mouse (na curva de verdade, não na polilinha). */
   const cutPointOf = (i: number, p: { x: number; y: number }): typeof cutAt => {
     const s = strokes[i];
@@ -708,6 +821,12 @@ export function openStrokeEditor(store: Store, ids: readonly DrawingId[], focusI
   function updateHover() {
     const next = pointer && !gesture ? pick(pointer) : -1;
     stage.classList.toggle("over", next >= 0);
+    if (tool === "erase") {
+      // a borracha não escolhe traço: o círculo acompanha o mouse
+      stage.classList.remove("over");
+      hover = -1;
+      return invalidate();
+    }
     if (tool === "cut") {
       // a bolinha da tesoura acompanha o mouse ao longo do traço
       cutAt = next >= 0 && pointer ? cutPointOf(next, pointer) : undefined;
@@ -725,6 +844,10 @@ export function openStrokeEditor(store: Store, ids: readonly DrawingId[], focusI
     if (e.button === 1 || e.button === 2 || (e.button === 0 && spaceDown)) {
       gesture = { kind: "pan", x: e.clientX, y: e.clientY, px: panX, py: panY };
       stage.classList.add("grabbing");
+    } else if (e.button === 0 && tool === "erase") {
+      gesture = { kind: "erase" };
+      eraseTrail = [toScene(p)];
+      invalidate();
     } else if (e.button === 0) {
       const i = tool === "move" ? pick(p) : -1;
       if (i >= 0) {
@@ -749,6 +872,13 @@ export function openStrokeEditor(store: Store, ids: readonly DrawingId[], focusI
       panX = gesture.px + e.clientX - gesture.x;
       panY = gesture.py + e.clientY - gesture.y;
       return viewChanged();
+    }
+    if (gesture.kind === "erase") {
+      // um ponto novo no rastro a cada quarto de borracha andado (o trecho entre dois pontos também apaga)
+      const b = toScene(pointer);
+      const last = eraseTrail![eraseTrail!.length - 1];
+      if (Math.hypot(b.x - last.x, b.y - last.y) >= Math.max(eraserMm / 4, 0.5 / zoom)) eraseTrail!.push(b);
+      return invalidate();
     }
     if (gesture.kind === "drag") {
       const b = toScene(pointer);
@@ -776,7 +906,16 @@ export function openStrokeEditor(store: Store, ids: readonly DrawingId[], focusI
     stage.classList.remove("grabbing");
     if (!g) return;
     if (g.kind === "pan") viewChanged(true);
-    else if (g.kind === "drag") {
+    else if (g.kind === "erase") {
+      const trail = eraseTrail;
+      eraseTrail = undefined;
+      if (!cancelled && trail) {
+        const end = toScene(local(e));
+        const last = trail[trail.length - 1];
+        if (Math.hypot(end.x - last.x, end.y - last.y) > 1e-9) trail.push(end);
+        eraseAlong(trail);
+      }
+    } else if (g.kind === "drag") {
       const d = dragDelta;
       dragDelta = undefined;
       // (arrastar menos de meio pixel é tremida do clique, não movimento)
@@ -865,9 +1004,12 @@ export function openStrokeEditor(store: Store, ids: readonly DrawingId[], focusI
     } else if (ctrl && !e.shiftKey && (e.key === "z" || e.key === "Z")) {
       e.preventDefault();
       undoRemoval();
-    } else if (!ctrl && !(e.target instanceof HTMLInputElement) && (e.key === "1" || e.key === "2" || e.key === "3")) {
+    } else if (!ctrl && !(e.target instanceof HTMLInputElement) && (e.key === "1" || e.key === "2" || e.key === "3" || e.key === "4")) {
       e.preventDefault();
-      setTool((["mark", "cut", "move"] as const)[Number(e.key) - 1]);
+      setTool(TOOLS[Number(e.key) - 1]);
+    } else if (!ctrl && tool === "erase" && (e.key === "[" || e.key === "]")) {
+      e.preventDefault();
+      setEraser(eraserMm * (e.key === "]" ? 1.25 : 0.8));
     } else if (!ctrl && e.key.startsWith("Arrow") && !(e.target instanceof HTMLInputElement) && counts().marked > 0) {
       // setas: movem os marcados (na tela, para cima é Y menor na cena)
       e.preventDefault();
@@ -915,6 +1057,7 @@ export function openStrokeEditor(store: Store, ids: readonly DrawingId[], focusI
     h("h3", null, "Ferramenta"),
     h("div", { class: "row tool-row", role: "group", "aria-label": "Ferramenta" }, ...toolButtons),
     toolHint,
+    eraserBox,
     count,
     h("div", { class: "row" }, deleteBtn, undoBtn),
     h("div", { class: "row" }, clearBtn),

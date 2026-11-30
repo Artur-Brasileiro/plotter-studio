@@ -1,4 +1,4 @@
-# Progresso da v3 (começou na noite de 21 para 22/11/2026; última entrada: 27/11/2026)
+# Progresso da v3 (começou na noite de 21 para 22/11/2026; última entrada: 30/11/2026)
 
 Ramo: `v3-regras-e-vetorizador`. **Nada foi publicado**: a versão no ar (ramo `main`) não mudou.
 **Nada foi enviado para a máquina real**: tudo foi testado com testes automáticos, com o simulador (`?sim=1`)
@@ -287,6 +287,30 @@ um pouco era quase impossível voltar a deixá-lo reto. Pediu uma trava de propo
   partir do ângulo antigo (30 + 90 dava 90). Agora dá 120.
 - Conferido no navegador com o mouse de verdade (roteiro de teste automático): canto puxado torto mantém a
   proporção (1,2632 antes e depois), com e sem Shift; 87,5° encaixa em 90 exatos; −3° encaixa em 0.
+
+## Acrescentado em 30/11/2026: abrir G-code, "Meus trabalhos" e borracha
+
+Pedidos do Artur. Tudo testado com testes automáticos e num Chrome dirigido por script; **nada foi publicado e nada
+rodou na máquina**.
+
+- **G-code feito por fora vira desenho** ("Trazer desenho" → "Arquivo G-code", ou arrastar o arquivo para a mesa;
+  .gcode, .nc, .gc, .ngc, .tap...). `src/core/gcodeImport.ts` lê o arquivo como o GRBL leria e o que a caneta
+  RISCARIA vira traço. Como a caneta desce: pelo Z (metade de baixo entre o menor e o maior Z do arquivo), pelo
+  M3/M5 (esta máquina, LaserGRBL; S0 = em cima) ou, sem comando de caneta, todo G1 risca. G0 nunca risca. Arcos
+  (G2/G3, com I/J ou R, como o GRBL calcula) viram curvas exatas. Polegadas (G20), relativo (G91), G92 e comentários
+  são entendidos. Se o desenho cabe na folha, fica exatamente onde o arquivo manda; se não, vai para o canto da
+  folha, do mesmo tamanho. Arquivo do próprio Plotter Studio: as cruzes de registro e o aquecimento ficam de fora, a
+  correção da ponta é desfeita, a caneta do cabeçalho é reconhecida e as camadas de um mesmo trabalho (mesmo
+  cabeçalho) entram como um conjunto. O Eren inteiro (1,4 MB, 97 mil linhas) é lido em 0,4 s e volta praticamente
+  igual (2.064 descidas e 205,6 min, contra 206,7 min do original).
+- **Meus trabalhos** (ícone de quadradinhos na barra de cima; Ctrl+S): guardar a mesa com um nome e uma miniatura,
+  abrir (troca a mesa; Ctrl+Z traz a de antes), fazer cópia (para mexer sem estragar o original), renomear, juntar
+  à mesa, apagar (pede dois cliques), baixar um arquivo de backup e trazer de volta. O rodapé diz qual trabalho está
+  na mesa e se tem mudança não guardada; abrir um trabalho com a mesa não guardada pede um segundo clique. Ficam no
+  IndexedDB do navegador (`src/storage/worksStore.ts`); o que é puro está em `src/core/works.ts`.
+- **Borracha** na tela Editar traços (tecla 4; tamanho de 0,5 a 30 mm, teclas [ e ]): passar por cima apaga só o
+  pedaço tocado, com corte exato na curva (`eraseSubpaths` em `src/core/strokeEdit.ts`). Laço apagado num ponto
+  vira um traço aberto que dá a volta; sobra menor que 0,05 mm some. Só pega a camada escolhida.
 
 ## Acrescentado em 27/11/2026, de madrugada: caneta que não sobe à toa, tesoura, mover e corpo da caneta
 

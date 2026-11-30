@@ -542,7 +542,8 @@ dialog.sheet.strokes { width: min(1720px, 98vw); height: min(1100px, 96vh); }
 .strokes .trace-stage.tool-cut.over { cursor: crosshair; }
 .strokes .trace-stage.tool-move.over { cursor: move; }
 .strokes .trace-stage.pan { cursor: grab; }
-.strokes .tool-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.strokes .tool-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; }
+.strokes .trace-stage.tool-erase { cursor: crosshair; }
 .strokes .tool-row button { padding: 7px 6px; white-space: nowrap; }
 .strokes .trace-stage.grabbing { cursor: grabbing; }
 .stroke-count { font-size: 15px; font-weight: 600; color: var(--ink); line-height: 1.35; }
@@ -555,3 +556,35 @@ dialog.sheet.strokes { width: min(1720px, 98vw); height: min(1100px, 96vh); }
 .layer-chip .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .layer-chip .n { color: var(--ink-2); font-size: 13px; font-weight: 400; }
 .layer-chip.on { background: var(--plan-wash); border-color: var(--plan); box-shadow: inset 3px 0 0 var(--plan); font-weight: 600; }
+
+/* ------------------------------------------------------------------ Meus trabalhos (src/ui/works) */
+dialog.sheet.works { width: min(1180px, 96vw); height: min(860px, 92vh); }
+.works-body { flex: 1; min-height: 0; overflow: auto; padding: 16px 18px 20px; display: flex; flex-direction: column; gap: 14px; background: var(--bench); }
+.works-now { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; background: var(--panel); border: 1px solid var(--rule); border-radius: 8px; }
+.works-now .row { display: flex; gap: 8px; flex-wrap: wrap; }
+.works-current { margin: 0; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; font-size: 15px; }
+.works-save { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.works-save .field { flex: 1 1 280px; max-width: 460px; }
+.works .tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12.5px; font-weight: 500; }
+.works .tag.ok { background: var(--ok-wash); color: var(--ok); }
+.works .tag.warn { background: var(--warn-wash); color: var(--warn); }
+.works-filter { align-self: flex-start; width: min(320px, 100%); font: inherit; color: var(--ink); padding: 6px 10px; border: 1px solid var(--rule-strong); border-radius: var(--radius); background: var(--field); }
+.works-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; align-items: start; }
+.works-empty { grid-column: 1 / -1; margin: 18px 0; text-align: center; }
+.work-card { display: flex; flex-direction: column; gap: 6px; padding: 10px; background: var(--panel); border: 1px solid var(--rule); border-radius: 8px; min-width: 0; }
+.work-card.current { border-color: var(--plan); box-shadow: inset 0 0 0 1px var(--plan); }
+.work-card.fresh { animation: work-fresh 1.6s ease-out; }
+@keyframes work-fresh { from { box-shadow: 0 0 0 4px var(--plan-wash), inset 0 0 0 1px var(--plan); } }
+.work-thumb { display: grid; place-items: center; padding: 0; aspect-ratio: 540 / 345; width: 100%; overflow: hidden; background: var(--table); border: 1px solid var(--rule); border-radius: 6px; }
+.work-thumb:hover:not(:disabled) { background: var(--table); border-color: var(--plan); }
+.work-thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.work-title { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.work-name { flex: 1 1 auto; min-width: 0; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-rename { flex: 1 1 auto; min-width: 0; font: inherit; font-weight: 600; padding: 4px 6px; border: 1px solid var(--plan); border-radius: var(--radius); }
+.work-info { margin: 0; color: var(--ink-2); font-size: 12.5px; }
+.work-warn { margin: 0; padding: 6px 8px; border-radius: var(--radius); background: var(--warn-wash); color: var(--warn); font-size: 12.5px; line-height: 1.35; }
+.work-card .row { display: flex; gap: 6px; flex-wrap: wrap; }
+.work-main button { flex: 1 1 0; }
+.work-more button.quiet { padding: 3px 7px; font-size: 12.5px; color: var(--ink-2); background: transparent; border-color: transparent; }
+.work-more button.quiet:hover:not(:disabled) { background: var(--bench); border-color: var(--rule); color: var(--ink); }
+.work-more button.quiet.danger { background: var(--danger-wash); border-color: var(--danger); color: var(--danger); font-weight: 600; }

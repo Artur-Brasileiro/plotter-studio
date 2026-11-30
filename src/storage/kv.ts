@@ -40,3 +40,24 @@ export async function kvSet(key: string, value: unknown): Promise<void> {
     tx.onabort = () => reject(tx.error);
   });
 }
+
+export async function kvDelete(key: string): Promise<void> {
+  const d = await db();
+  return new Promise((resolve, reject) => {
+    const tx = d.transaction(STORE, "readwrite");
+    tx.objectStore(STORE).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+/** Todos os valores cujas chaves começam com `prefix` (na ordem das chaves). */
+export async function kvList<T>(prefix: string): Promise<T[]> {
+  const d = await db();
+  return new Promise((resolve, reject) => {
+    const req = d.transaction(STORE, "readonly").objectStore(STORE).getAll(IDBKeyRange.bound(prefix, prefix + "￿"));
+    req.onsuccess = () => resolve(req.result as T[]);
+    req.onerror = () => reject(req.error);
+  });
+}

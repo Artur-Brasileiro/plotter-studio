@@ -17,6 +17,12 @@ export interface Works {
   quickSave(): void;
   /** Depois de restaurar a sessão: a mesa ainda é a do trabalho guardado? */
   afterRestore(): void;
+  /**
+   * Guarda desenhos que NÃO estão na mesa (a tela de vetorizar guarda o resultado sem precisar colocá-lo
+   * na mesa). Com `id` de um trabalho que existe, grava por cima dele. A mesa e o trabalho aberto nela não
+   * mudam. Falhou: avisa e devolve undefined.
+   */
+  saveDrawings(drawings: readonly Drawing[], opts: { name: string; id?: string }): Promise<WorkMeta | undefined>;
 }
 
 const nf = (v: number) => v.toLocaleString("pt-BR");
@@ -440,6 +446,22 @@ export function installWorks(store: Store, status: StatusBar, repo = new WorksSt
       if (store.doc.drawings.length === 0) return void toast("A mesa está vazia: não há o que guardar.", "warn");
       if (dialog) dialog.querySelector<HTMLInputElement>(".works-save input")?.focus();
       else open(true);
+    },
+    async saveDrawings(drawings, opts) {
+      const doc: PlotDocument = { drawings: [...drawings] };
+      if (doc.drawings.length === 0) {
+        toast("Não há traço para guardar.", "warn");
+        return undefined;
+      }
+      try {
+        const meta = await repo.save(doc, { name: opts.name, thumb: thumbOf(doc), ...(opts.id ? { id: opts.id } : {}) });
+        refresh?.();
+        return meta;
+      } catch (e) {
+        console.error(e);
+        toast("Não consegui guardar o desenho no navegador.", "error", 8000);
+        return undefined;
+      }
     },
     afterRestore() {
       try {

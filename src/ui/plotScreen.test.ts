@@ -13,7 +13,7 @@ describe("tela de plotagem", () => {
   afterEach(() => document.body.replaceChildren());
 
   const setup = (soundOn = true) => {
-    const actions: PlotActions = { stop: vi.fn(), togglePause: vi.fn(), continueAfterError: vi.fn(), feed: vi.fn(), emergency: vi.fn(), dismiss: vi.fn() };
+    const actions: PlotActions = { stop: vi.fn(), togglePause: vi.fn(), continueAfterError: vi.fn(), feed: vi.fn(), emergency: vi.fn(), dismiss: vi.fn(), go: vi.fn() };
     const sounds = { enabled: soundOn, setEnabled: vi.fn((on: boolean) => void (sounds.enabled = on)), play: vi.fn(() => true) };
     const screen = createPlotScreen(actions, sounds);
     document.body.append(screen.el);
@@ -164,6 +164,35 @@ describe("tela de plotagem", () => {
     screen.show(view({ job: job({ state: "failed", endedAt: 601_000, message: "Conexão perdida." }) }, 900_000));
     expect(text(".plot-title")).toBe("O desenho falhou");
     expect(q(".plot-resume").hidden).toBe(true);
+  });
+
+  it("parte concluída: o botão de mandar a próxima parte aparece acima do voltar, e não recebe o foco sozinho", () => {
+    const { screen, q, text, actions, shown } = setup();
+    screen.show(view());
+    screen.show(view({ job: job({ state: "finished", acked: 1000, endedAt: 601_000 }), part: { index: 2, total: 10 }, nextPart: { index: 3, estS: 1500, left: 7 }, blockers: [] }, 900_000));
+    expect(text(".plot-title")).toBe("Parte 3 de 10 concluída");
+    expect(shown(".plot-go")).toBe(true);
+    expect(text(".plot-go")).toBe("▶ Enviar a parte 4 de 10");
+    expect(q<HTMLButtonElement>(".plot-go").disabled).toBe(false);
+    expect(shown(".plot-go-why")).toBe(false);
+    expect(q(".plot-go").compareDocumentPosition(q(".plot-back")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.activeElement).toBe(q(".plot-back"));
+    q(".plot-go").click();
+    expect(actions.go).toHaveBeenCalledTimes(1);
+  });
+
+  it("a máquina não está pronta: o botão da próxima parte apaga e diz por quê", () => {
+    const { screen, q, text, shown } = setup();
+    screen.show(view({ job: job({ state: "finished", acked: 1000, endedAt: 601_000 }), part: { index: 2, total: 10 }, nextPart: { index: 3, estS: 1500, left: 7 }, blockers: ["Faça o Home antes de desenhar."] }, 900_000));
+    expect(q<HTMLButtonElement>(".plot-go").disabled).toBe(true);
+    expect(shown(".plot-go-why")).toBe(true);
+    expect(text(".plot-go-why")).toBe("Faça o Home antes de desenhar.");
+  });
+
+  it("sem partes, não há botão de seguir", () => {
+    const { screen, shown } = setup();
+    screen.show(view({ job: job({ state: "finished", acked: 1000, endedAt: 601_000 }) }, 900_000));
+    expect(shown(".plot-go")).toBe(false);
   });
 
   it("o Parar não sai do lugar: os avisos da pausa e de erro aparecem abaixo dele, nunca o empurram para baixo", () => {

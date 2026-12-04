@@ -240,6 +240,10 @@ Cada um fica marcado como `; CHECKPOINT n`, que serve de referência para retoma
 - Cada parte começa com o **aquecimento** (regra 10) e termina com o rodapé.
 - As partes são cortadas sempre num checkpoint.
 - Se a caneta travar, roda-se de novo **só a parte em que parou**.
+- Plotando parte por parte direto pela máquina (passo 3, "Parte por parte"), a parte que parou no meio pode ser
+  **continuada de onde parou até o fim dela**: é o arquivo de retomada de sempre (aquecimento, cruz de registro em
+  cima da já feita, a descida anterior repetida), que para antes da 1ª descida da parte seguinte. O cabeçalho diz
+  isso numa linha a mais: `; e para antes da descida N (fim da parte)`. A próxima parte vai no arquivo dela.
 
 ### Regra 15 — Tamanho das linhas
 

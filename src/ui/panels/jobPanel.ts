@@ -242,7 +242,12 @@ export function createJobPanel(store: Store, planner: Planner, preview?: HTMLEle
         list.append(h("button", { onclick: () => doExport(p) }, h("span", null, `Parte ${p + 1} de ${total}`), h("span", null, `~${fmtDuration(t1 - t0)}`)));
       }
       files.append(
-        h("p", { class: "hint" }, `Ou em ${total} partes, cada uma com o aquecimento do servo. Se a caneta falhar, você roda de novo só a parte em que parou.`),
+        h(
+          "p",
+          { class: "hint" },
+          `Ou em ${total} partes, cada uma com o aquecimento do servo. Se a caneta falhar, você roda de novo só a parte em que parou. ` +
+            "Para mandar direto para a máquina, uma parte de cada vez, use “Parte por parte” no passo 3.",
+        ),
         list,
       );
     }

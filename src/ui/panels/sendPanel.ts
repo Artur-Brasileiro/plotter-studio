@@ -3,7 +3,20 @@ import { RT } from "../../core/grbl/protocol";
 import { bboxOfPoints } from "../../core/geometry/path";
 import type { GcodeProgram } from "../../core/job/gcode";
 import { REGISTRATION_ID } from "../../core/job/layers";
-import { parseWhat, planSignature, resumeDescent, sendSpan, type SendWhat } from "../../core/job/resume";
+import {
+  nextPart,
+  parseWhat,
+  partRange,
+  planSignature,
+  resumeDescent,
+  resumeInPart,
+  sendSpan,
+  whatValue,
+  withoutParts,
+  withPartDone,
+  type PartsDone,
+  type SendWhat,
+} from "../../core/job/resume";
 import type { JobPlan } from "../../core/job/types";
 import type { Store } from "../../core/store";
 import { addRun, loadRuns, type RunRecord } from "../../storage/runsStore";
@@ -29,8 +42,8 @@ interface ActiveJob {
   /** tempo estimado (s) da posição atual, para a barra e o "restante" */
   estAt: number;
   recorded: boolean;
-  /** O envio vai até o fim da camada (tudo, a última parte ou uma retomada): ao terminar, a próxima camada é a vez */
-  readonly wholeLayer: boolean;
+  /** Plotando parte por parte: a parte deste envio (a parte inteira, ou a retomada dela até o fim dela) */
+  readonly part?: number;
   /** Último traço em que a máquina esteve (índice em plan.strokes), para saber de onde retomar */
   lastStroke: number;
   /** O que foi enviado: tudo, uma parte, ou uma retomada */
@@ -39,6 +52,10 @@ interface ActiveJob {
   next?: { readonly index: number; readonly penName: string };
   allLayersDone?: boolean;
   canResume?: boolean;
+  /** Parte por parte, depois do fim: a próxima parte que falta, quanto ela leva (s) e quantas faltam */
+  nextPart?: { readonly index: number; readonly estS: number; readonly left: number };
+  /** Parte por parte, depois do fim: o que o botão de seguir da tela de plotagem manda */
+  goWhat?: SendWhat;
 }
 
 const RESULT_TEXT: Record<RunRecord["result"], string> = { finished: "concluído", stopped: "parado", failed: "falhou" };
@@ -46,13 +63,16 @@ const RESULT_TEXT: Record<RunRecord["result"], string> = { finished: "concluído
 interface ResumePoint {
   readonly sig: string;
   readonly descent: number;
+  /** Parou plotando parte por parte: a retomada vai só até o fim desta parte */
+  readonly part?: number;
 }
 const RESUME_KEY = "plotter-studio.resume.v1";
 
 function loadResume(): ResumePoint | undefined {
   try {
     const r = JSON.parse(localStorage.getItem(RESUME_KEY) ?? "null") as ResumePoint | null;
-    return r && typeof r.sig === "string" && Number.isInteger(r.descent) && r.descent >= 0 ? r : undefined;
+    if (!r || typeof r.sig !== "string" || !Number.isInteger(r.descent) || r.descent < 0) return undefined;
+    return r.part === undefined || (Number.isInteger(r.part) && r.part >= 0) ? r : { sig: r.sig, descent: r.descent };
   } catch {
     return undefined;
   }
@@ -64,6 +84,31 @@ function saveResume(r: ResumePoint | undefined): void {
     else localStorage.removeItem(RESUME_KEY);
   } catch {
     /* sem armazenamento: a retomada só vale até fechar a página */
+  }
+}
+
+/** Como plotar um desenho que tem mais de uma parte: tudo de uma vez, ou uma parte de cada vez. */
+type PlotMode = "all" | "parts";
+const MODE_KEY = "plotter-studio.plotMode";
+const PARTS_KEY = "plotter-studio.partsDone.v1";
+
+function loadMode(): PlotMode {
+  try {
+    return localStorage.getItem(MODE_KEY) === "parts" ? "parts" : "all";
+  } catch {
+    return "all";
+  }
+}
+
+function loadPartsDone(): PartsDone {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PARTS_KEY) ?? "{}") as unknown;
+    if (!raw || typeof raw !== "object") return {};
+    const out: Record<string, number[]> = {};
+    for (const [k, v] of Object.entries(raw)) if (Array.isArray(v)) out[k] = v.filter((x): x is number => Number.isInteger(x) && x >= 0);
+    return out;
+  } catch {
+    return {};
   }
 }
 
@@ -113,6 +158,38 @@ export function createSendPanel(session: MachineSession, store: Store, planner: 
   const partSelect = h("select", { "aria-label": "O que enviar" });
   const partRow = h("label", { class: "field" }, "O que enviar", partSelect);
   const resumeHint = h("p", { class: "hint", hidden: true });
+  // desenho com mais de uma parte: tudo de uma vez, ou uma parte de cada vez (a escolha fica lembrada)
+  let mode: PlotMode = loadMode();
+  let partsDone: PartsDone = loadPartsDone();
+  /** Parte por parte: o que está escolhido na lista (valor de `whatValue`) e de que plano */
+  let chosen = "";
+  let chosenSig = "";
+  const modeAll = h("button", { type: "button", title: "O desenho inteiro num envio só", onclick: () => setMode("all") }, "Tudo de uma vez");
+  const modeParts = h(
+    "button",
+    { type: "button", title: "Uma parte de cada vez: termina uma, você manda a próxima quando quiser", onclick: () => setMode("parts") },
+    "Parte por parte",
+  );
+  const modeRow = h("div", { class: "field send-mode" }, h("span", null, "Como plotar"), h("div", { class: "seg-row", role: "group", "aria-label": "Como plotar" }, modeAll, modeParts));
+  const partList = h("div", { class: "part-list", role: "group", "aria-label": "Partes do desenho" });
+  const partsNote = h("p", { class: "hint" });
+  const unmarkBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "quiet",
+      title: "Tira o ✓ de todas as partes (para plotar de novo numa folha nova)",
+      onclick: () => {
+        const plan = planner.plan;
+        if (!plan) return;
+        savePartsDone((partsDone = withoutParts(partsDone, planSignature(plan))));
+        renderChoice(plan, true);
+        render(session.snapshot);
+      },
+    },
+    "Desmarcar as partes feitas",
+  );
+  const partsBox = h("div", { class: "parts-box", hidden: true }, partList, partsNote, unmarkBtn);
   const reasons = h("ul", { class: "reasons" });
   const resultBox = h("div", { class: "notice" });
   /** Depois de uma camada: qual é a próxima e o que trocar */
@@ -127,7 +204,9 @@ export function createSendPanel(session: MachineSession, store: Store, planner: 
     h("h3", null, "Enviar"),
     layerPicker,
     nextBox,
+    modeRow,
     partRow,
+    partsBox,
     resumeHint,
     h("div", { class: "row" }, frameBtn, sendBtn),
     reasons,
@@ -167,7 +246,41 @@ export function createSendPanel(session: MachineSession, store: Store, planner: 
       hooks.onView?.(undefined);
       render(session.snapshot);
     },
+    // parte por parte: a próxima parte (ou a parte que parou) sai daqui mesmo, sem voltar para a mesa
+    go: () => {
+      if (screen !== "ended" || !job?.goWhat) return;
+      const plan = planner.fresh();
+      if (!plan || planSignature(plan) !== planSignature(job.plan)) {
+        toast("O desenho mudou depois do envio. Volte para a mesa e confira no passo 3.", "warn", 8000);
+        return;
+      }
+      startSend(job.goWhat);
+    },
   };
+
+  /** O que impede de mandar a máquina agora (vazio: pode mandar). */
+  const blockers = (): string[] => (session.snapshot.link !== "connected" || !session.controller ? ["Conecte a máquina."] : session.controller.jobProblems());
+
+  function savePartsDone(log: PartsDone) {
+    try {
+      localStorage.setItem(PARTS_KEY, JSON.stringify(log));
+    } catch {
+      /* sem armazenamento: as partes feitas só valem até fechar a página */
+    }
+  }
+  const doneOf = (plan: JobPlan) => new Set(partsDone[planSignature(plan)] ?? []);
+
+  function setMode(m: PlotMode) {
+    if (mode === m) return;
+    mode = m;
+    try {
+      localStorage.setItem(MODE_KEY, m);
+    } catch {
+      /* só não lembra */
+    }
+    renderChoice(planner.plan);
+    render(session.snapshot);
+  }
 
   // ---------------------------------------------------------------- ações
   frameBtn.addEventListener("click", () => {
@@ -180,11 +293,59 @@ export function createSendPanel(session: MachineSession, store: Store, planner: 
   /** O ponto de retomada guardado, se ele ainda vale para este plano. */
   const resumeFor = (plan: JobPlan | undefined) => (plan && resumePoint && resumePoint.sig === planSignature(plan) && resumePoint.descent < plan.descents.length ? resumePoint : undefined);
 
-  function renderParts(plan: JobPlan | undefined, select?: string) {
+  /** Parte por parte: em que parte cai a retomada guardada (a parte em que a máquina parou) */
+  const resumePart = (plan: JobPlan, rp: ResumePoint) => rp.part ?? plan.descents[Math.min(rp.descent + 1, plan.descents.length - 1)]?.part ?? 0;
+  /** Desenho com mais de uma parte, plotado parte por parte? */
+  const byParts = (plan: JobPlan | undefined) => mode === "parts" && (plan?.stats.parts ?? 1) > 1;
+
+  /** Parte por parte: a escolha que a lista começa marcando (a retomada guardada, ou a próxima parte que falta) */
+  function defaultChoice(plan: JobPlan): string {
+    const rp = resumeFor(plan);
+    if (rp) return whatValue({ kind: "resume", from: rp.descent, part: resumePart(plan, rp) });
+    return whatValue({ kind: "part", part: nextPart(plan.stats.parts, doneOf(plan)) ?? 0 });
+  }
+  function validChoice(plan: JobPlan, value: string): boolean {
+    const w = parseWhat(value);
+    if (w.kind === "part") return w.part < plan.stats.parts;
+    if (w.kind !== "resume") return false;
+    const rp = resumeFor(plan);
+    return !!rp && rp.descent === w.from && resumePart(plan, rp) === w.part;
+  }
+
+  /** O que vai ser enviado, do jeito que a tela está agora. */
+  function currentWhat(plan: JobPlan | undefined = planner.plan): SendWhat {
+    return byParts(plan) ? parseWhat(chosen) : parseWhat(partSelect.value);
+  }
+
+  /** "Tudo de uma vez" (o seletor de sempre) ou "Parte por parte" (a lista). `reset`: volta para o começo (outra camada). */
+  function renderChoice(plan: JobPlan | undefined, reset = false) {
     const total = plan?.stats.parts ?? 1;
+    const parts = byParts(plan);
+    modeRow.hidden = total <= 1;
+    modeAll.classList.toggle("on", !parts);
+    modeParts.classList.toggle("on", parts);
+    modeAll.setAttribute("aria-pressed", String(!parts));
+    modeParts.setAttribute("aria-pressed", String(parts));
+    renderSelect(plan, reset ? "" : undefined);
+    partsBox.hidden = !parts;
+    if (parts && plan) {
+      partRow.hidden = true;
+      const sig = planSignature(plan);
+      if (reset || sig !== chosenSig || !validChoice(plan, chosen)) {
+        chosen = defaultChoice(plan);
+        chosenSig = sig;
+      }
+      renderPartList(plan);
+    }
+    renderResumeHint();
+    renderSendLabel();
+  }
+
+  /** Tudo de uma vez: o desenho inteiro, a retomada guardada ou um checkpoint (até o fim). */
+  function renderSelect(plan: JobPlan | undefined, select?: string) {
     const checkpoints = plan ? plan.descents.map((d, i) => ({ d, i })).filter((x) => x.d.checkpoint !== undefined) : [];
     const rp = resumeFor(plan);
-    partRow.hidden = total <= 1 && checkpoints.length === 0 && !rp;
+    partRow.hidden = checkpoints.length === 0 && !rp;
     const prev = select ?? partSelect.value;
     const dur = (what: SendWhat) => {
       const s = sendSpan(plan!, what);
@@ -196,11 +357,6 @@ export function createSendPanel(session: MachineSession, store: Store, planner: 
     if (plan && rp) {
       partSelect.append(h("option", { value: `r${rp.descent}` }, `Retomar de onde parou: descida ${rp.descent + 1} de ${plan.descents.length} (~${dur({ kind: "resume", from: rp.descent })})`));
     }
-    if (plan && total > 1) {
-      const g = h("optgroup", { label: "Uma parte de cada vez" });
-      for (let p = 0; p < total; p++) g.append(h("option", { value: `p${p}` }, `Parte ${p + 1} de ${total} (~${dur({ kind: "part", part: p })})`));
-      partSelect.append(g);
-    }
     if (plan && checkpoints.length) {
       const g = h("optgroup", { label: "Retomar de um checkpoint até o fim" });
       for (const { d, i } of checkpoints) {
@@ -210,50 +366,147 @@ export function createSendPanel(session: MachineSession, store: Store, planner: 
       partSelect.append(g);
     }
     partSelect.value = [...partSelect.options].some((o) => o.value === prev) ? prev : "";
-    renderResumeHint();
+  }
+
+  /** Parte por parte: uma linha por parte (as feitas com ✓), e a retomada logo abaixo da parte que parou. */
+  function renderPartList(plan: JobPlan) {
+    const total = plan.stats.parts;
+    const done = doneOf(plan);
+    const rp = resumeFor(plan);
+    const rpAt = rp ? resumePart(plan, rp) : -1;
+    const active = session.jobActive;
+    const dur = (what: SendWhat) => {
+      const t = sendSpan(plan, what);
+      return `~${fmtDuration(t.t1 - t.t0)}`;
+    };
+    const row = (value: string, mark: string, label: string, time: string, cls: string) =>
+      h(
+        "button",
+        {
+          type: "button",
+          class: `part-item${cls}${chosen === value ? " on" : ""}`,
+          "aria-pressed": String(chosen === value),
+          disabled: active,
+          onclick: () => {
+            chosen = value;
+            chosenSig = planSignature(plan);
+            renderChoice(plan);
+            render(session.snapshot);
+          },
+        },
+        h("span", { class: "part-mark", "aria-hidden": "true" }, mark),
+        h("span", { class: "part-name" }, label),
+        h("span", { class: "part-time" }, time),
+      );
+    clear(partList);
+    for (let p = 0; p < total; p++) {
+      const isDone = done.has(p);
+      partList.append(row(whatValue({ kind: "part", part: p }), isDone ? "✓" : String(p + 1), `Parte ${p + 1} de ${total}`, isDone ? "feita" : dur({ kind: "part", part: p }), isDone ? " done" : ""));
+      if (rp && rpAt === p) {
+        const what: SendWhat = { kind: "resume", from: rp.descent, part: p };
+        partList.append(row(whatValue(what), "↻", `Continuar a parte ${p + 1} de onde parou`, dur(what), " resume"));
+      }
+    }
+    const left = total - [...done].filter((p) => p < total).length;
+    partsNote.textContent =
+      left === 0
+        ? "Todas as partes foram plotadas. Para plotar de novo numa folha nova, desmarque as partes feitas."
+        : `Cada parte começa aquecendo o servo e termina com a caneta em cima. Quando uma parte termina, a tela de plotagem oferece a próxima. Entre uma e outra, não mexa no papel.`;
+    unmarkBtn.hidden = done.size === 0;
+    unmarkBtn.disabled = active;
+  }
+
+  /** O nome do botão de enviar diz o que vai: o desenho, a parte tal, ou a continuação da parte. */
+  function renderSendLabel() {
+    const plan = planner.plan;
+    const what = currentWhat(plan);
+    const total = plan?.stats.parts ?? 1;
+    sendBtn.textContent =
+      byParts(plan) && what.kind === "part"
+        ? `▶ Enviar a parte ${what.part + 1} de ${total}`
+        : byParts(plan) && what.kind === "resume" && what.part !== undefined
+          ? `▶ Continuar a parte ${what.part + 1}`
+          : "▶ Enviar desenho";
   }
 
   function renderResumeHint() {
-    const what = parseWhat(partSelect.value);
-    resumeHint.hidden = what.kind !== "resume" || partRow.hidden;
+    const what = currentWhat();
+    resumeHint.hidden = what.kind !== "resume";
     resumeHint.textContent =
       "A retomada refaz o aquecimento do servo" +
       (planner.plan?.layer?.registration ? ", desenha de novo a cruz de registro (tem que cair em cima da que já está no papel: se não cair, pare)" : "") +
-      " e continua daí até o fim. Não mexa no papel. Se a máquina perdeu a posição, faça o Home antes.";
+      (what.kind === "resume" && what.part !== undefined ? ` e continua daí até o fim da parte ${what.part + 1}.` : " e continua daí até o fim.") +
+      " Não mexa no papel. Se a máquina perdeu a posição, faça o Home antes.";
   }
-  partSelect.addEventListener("change", renderResumeHint);
+  partSelect.addEventListener("change", () => {
+    renderResumeHint();
+    renderSendLabel();
+  });
 
   sendBtn.addEventListener("click", () => {
+    const shown = planner.plan;
+    const plan = planner.fresh();
+    if (!plan) return;
+    // o desenho mudou no último instante: a escolha na tela era do desenho de antes
+    if (!shown || planSignature(shown) !== planSignature(plan)) {
+      toast("O desenho acabou de mudar. Confira o que vai ser enviado e clique de novo.", "warn", 7000);
+      return;
+    }
+    startSend(currentWhat(plan));
+  });
+
+  /** Manda para a máquina: o desenho inteiro, uma parte, ou uma retomada. Passa pela conferência antes. */
+  function startSend(what: SendWhat): boolean {
     const c = session.controller;
     const plan = planner.fresh();
-    if (!c || !plan) return;
-    if (plan.violations.length) return toast("Há desenho fora da folha: corrija antes de enviar.", "error");
+    if (!c || !plan) return false;
+    if (plan.violations.length) {
+      toast("Há desenho fora da folha: corrija antes de enviar.", "error");
+      return false;
+    }
     // arquivo que quebra regra não vai para a máquina (docs/REGRAS_GCODE.md)
     const review = planner.review();
-    if (!review?.audit?.ok) return toast("A conferência reprovou este G-code. Veja o passo 2.", "error", 9000);
-    const what = parseWhat(partSelect.value);
+    if (!review?.audit?.ok) {
+      toast("A conferência reprovou este G-code. Veja o passo 2.", "error", 9000);
+      return false;
+    }
+    const total = plan.stats.parts;
+    if (what.kind === "part" && (what.part < 0 || what.part >= total)) return false;
+    if (what.kind === "resume" && (what.from >= plan.descents.length || (what.part !== undefined && what.part >= total))) return false;
     let program: GcodeProgram;
     try {
-      program = what.kind === "all" ? review.program! : planner.program(what.kind === "part" ? { part: what.part } : { fromDescent: what.from }, plan)!;
+      program =
+        what.kind === "all"
+          ? review.program!
+          : what.kind === "part"
+            ? planner.program({ part: what.part }, plan)!
+            : planner.program({ fromDescent: what.from, untilDescent: what.part !== undefined ? partRange(plan, what.part).end : undefined }, plan)!;
       // uma parte ou uma retomada é outro arquivo: passa pela mesma conferência antes de ir
-      if (what.kind !== "all" && !planner.audit(program, plan).ok) return toast("A conferência reprovou este arquivo. Envie a camada inteira ou escolha outro ponto.", "error", 9000);
+      if (what.kind !== "all" && !planner.audit(program, plan).ok) {
+        toast("A conferência reprovou este arquivo. Envie a camada inteira ou escolha outro ponto.", "error", 9000);
+        return false;
+      }
       c.startJob(program);
     } catch (e) {
-      return toast(e instanceof Error ? e.message : String(e), "error", 10000);
+      toast(e instanceof Error ? e.message : String(e), "error", 10000);
+      return false;
     }
     const layer = plan.layer;
-    const name = (planner.jobName(plan) || "desenho") + (layer && layer.count > 1 ? ` [${layer.index + 1}/${layer.count} ${layer.penName}]` : "");
-    const suffix = what.kind === "part" ? ` (parte ${what.part + 1} de ${plan.stats.parts})` : what.kind === "resume" ? " (retomada)" : "";
-    const label = what.kind === "part" ? `${name} (parte ${what.part + 1})` : what.kind === "resume" ? `${name} (retomada)` : name;
+    const part = what.kind === "part" ? what.part : what.kind === "resume" ? what.part : undefined;
+    const base = planner.jobName(plan) || "desenho";
+    const name = base + (layer && layer.count > 1 ? ` [${layer.index + 1}/${layer.count} ${layer.penName}]` : "");
+    const retomada = what.kind === "resume" ? ", retomada" : "";
+    const suffix = part !== undefined ? ` (parte ${part + 1} de ${total}${retomada})` : what.kind === "resume" ? " (retomada)" : "";
+    const label = part !== undefined ? `${name} (parte ${part + 1}${retomada})` : what.kind === "resume" ? `${name} (retomada)` : name;
     job = {
       plan,
       program,
       name: label,
-      screenName: (planner.jobName(plan) || "desenho") + suffix,
+      screenName: base + suffix,
       ...sendSpan(plan, what),
       estAt: 0,
       recorded: false,
-      wholeLayer: what.kind !== "part" || what.part === plan.stats.parts - 1,
+      part,
       lastStroke: -1,
       kind: what.kind,
     };
@@ -266,7 +519,8 @@ export function createSendPanel(session: MachineSession, store: Store, planner: 
     endedView = undefined;
     hooks.onStart?.();
     render(session.snapshot);
-  });
+    return true;
+  }
 
   // ---------------------------------------------------------------- tela acesa e fechar a aba
   async function lockScreen() {
@@ -333,6 +587,9 @@ export function createSendPanel(session: MachineSession, store: Store, planner: 
         next: job.next,
         allLayersDone: job.allLayersDone,
         canResume: job.canResume,
+        part: job.part !== undefined ? { index: job.part, total: job.plan.stats.parts } : undefined,
+        nextPart: job.nextPart,
+        blockers: job.goWhat ? blockers() : [],
       },
       performance.now(),
     );
@@ -341,7 +598,12 @@ export function createSendPanel(session: MachineSession, store: Store, planner: 
   /** Entrega o momento atual à tela de plotagem (depois do fim, o retrato de como terminou). */
   function publish(s: ControllerSnapshot) {
     if (screen === "none") return;
-    const v = screen === "ended" ? endedView : viewOf(s);
+    let v = screen === "ended" ? endedView : viewOf(s);
+    // depois do fim, o botão de seguir acende e apaga com o estado da máquina (ela ainda pode estar terminando o movimento)
+    if (v?.go && screen === "ended") {
+      const b = blockers();
+      v = { ...v, go: { ...v.go, disabled: b.length > 0, why: b[0] } };
+    }
     if (v) hooks.onView?.(v);
   }
 
@@ -361,24 +623,61 @@ export function createSendPanel(session: MachineSession, store: Store, planner: 
     const forget = () => {
       if (resumePoint?.sig === sig) {
         saveResume((resumePoint = undefined));
-        if (planner.plan === job!.plan) renderParts(job!.plan, "");
+        if (planner.plan === job!.plan) renderChoice(job!.plan, true);
       }
     };
-    if (j.state === "finished") forget(); // terminou o que foi pedido: o ponto antigo não vale mais
-    else {
+    const total = job.plan.stats.parts;
+    const part = job.part;
+    /** Plotando parte por parte e ainda falta alguma: a próxima */
+    let following: number | undefined;
+    if (j.state === "finished") {
+      forget(); // terminou o que foi pedido: o ponto antigo não vale mais
+      // parte por parte: esta parte fica marcada como feita; o desenho inteiro (ou a retomada até o fim) zera as marcas
+      partsDone = part !== undefined ? withPartDone(partsDone, sig, part) : withoutParts(partsDone, sig);
+      savePartsDone(partsDone);
+      if (part !== undefined) {
+        following = nextPart(total, partsDone[sig] ?? [], part);
+        if (following !== undefined) {
+          const span = sendSpan(job.plan, { kind: "part", part: following });
+          job.nextPart = { index: following, estS: span.t1 - span.t0, left: total - (partsDone[sig] ?? []).filter((p) => p < total).length };
+          job.goWhat = { kind: "part", part: following };
+        }
+      }
+    } else if (part !== undefined) {
+      // parte que parou no meio: a retomada vai só até o fim dela
+      const from = resumeInPart(job.plan, job.lastStroke, part);
+      if (from !== undefined) {
+        resumePoint = { sig, descent: from, part };
+        saveResume(resumePoint);
+      } else if (job.kind !== "resume") forget();
+    } else {
       const from = resumeDescent(job.plan, job.lastStroke);
       if (from !== undefined) {
         resumePoint = { sig, descent: from };
         saveResume(resumePoint);
-        if (planner.plan === job.plan) renderParts(job.plan, `r${from}`);
+        if (planner.plan === job.plan) {
+          renderChoice(job.plan);
+          partSelect.value = `r${from}`;
+          renderResumeHint();
+          renderSendLabel();
+        }
       } else if (job.kind !== "resume") forget(); // recomeçou do início e parou antes de desenhar: idem
       // (uma retomada interrompida ainda no aquecimento deixa o ponto guardado como estava)
     }
-    job.canResume = j.state !== "finished" && resumeFor(job.plan) !== undefined;
+    const rp = resumeFor(job.plan);
+    job.canResume = j.state !== "finished" && rp !== undefined && (part === undefined || rp.part === part);
+    if (part !== undefined && j.state !== "finished") job.goWhat = job.canResume ? { kind: "resume", from: rp!.descent, part } : { kind: "part", part };
+    // parte por parte: a lista do passo 3 já aponta para o que vem agora
+    if (job.goWhat && planner.plan && planSignature(planner.plan) === sig) {
+      chosen = whatValue(job.goWhat);
+      chosenSig = sig;
+    }
+    if (planner.plan) renderChoice(planner.plan);
     if (j.state === "finished") {
       const done = job.plan.layer;
-      // a vez da próxima caneta: a lista já aponta para ela
-      const next = done && job.wholeLayer ? planner.layers.find((p) => p.layer?.index === done.index + 1) : undefined;
+      // a camada acabou (o desenho inteiro, a retomada até o fim, ou a última parte que faltava): a vez da próxima caneta
+      const layerDone = part === undefined || following === undefined;
+      const next = done && layerDone ? planner.layers.find((p) => p.layer?.index === done.index + 1) : undefined;
       if (done && next?.layer) {
         job.next = { index: next.layer.index, penName: next.layer.penName };
         planner.setLayer(next.layer.penId);
@@ -388,7 +687,7 @@ export function createSendPanel(session: MachineSession, store: Store, planner: 
           h("span", null, ` Troque a caneta sem mexer no papel e envie. A primeira coisa que ela desenha é a cruz de registro: se não cair em cima da cruz da camada anterior, pare e ajuste o desvio dessa caneta em Configurações → Estojo de canetas.`),
         );
         nextBox.hidden = false;
-      } else if (done && done.count > 1 && job.wholeLayer) {
+      } else if (done && done.count > 1 && layerDone) {
         job.allLayersDone = true;
         clear(nextBox);
         nextBox.append(h("strong", null, "Todas as camadas foram plotadas."));
@@ -452,6 +751,8 @@ export function createSendPanel(session: MachineSession, store: Store, planner: 
     sendBtn.hidden = active;
     sendBtn.disabled = why.length > 0;
     partSelect.disabled = active;
+    modeAll.disabled = modeParts.disabled = active;
+    for (const b of partsBox.querySelectorAll("button")) b.disabled = active;
     frameBtn.hidden = active;
     frameBtn.disabled = !on || !plan || !s.homed || !!s.busy || s.status?.state !== "Idle";
     frameBtn.title = s.homed ? "Percorre o retângulo do desenho com a caneta levantada, para conferir a posição no papel." : "Faça o Home antes do contorno.";
@@ -492,11 +793,11 @@ export function createSendPanel(session: MachineSession, store: Store, planner: 
   let shownPen = planner.plan?.layer?.penId;
   planner.subscribe((plan) => {
     const pen = plan?.layer?.penId;
-    renderParts(plan, pen !== shownPen ? "" : undefined);
+    renderChoice(plan, pen !== shownPen);
     shownPen = pen;
     schedule();
   });
-  renderParts(planner.plan);
+  renderChoice(planner.plan);
   // o tempo decorrido anda mesmo sem relatório novo (pausa)
   setInterval(() => session.jobActive && schedule(), 500);
   renderRuns();

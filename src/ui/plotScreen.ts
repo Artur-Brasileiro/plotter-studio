@@ -15,6 +15,8 @@ export interface PlotActions {
   emergency(): void;
   /** "Voltar para a mesa", depois que o trabalho acabou */
   dismiss(): void;
+  /** Plotando parte por parte: manda a próxima parte (ou continua a que parou) sem voltar para a mesa */
+  go(): void;
 }
 
 export interface PlotScreen {
@@ -99,7 +101,13 @@ export function createPlotScreen(actions: PlotActions, sounds: SoundPrefs): Plot
   const resume = h("p", { class: "plot-resume", hidden: true });
   const next = h("p", { class: "plot-next", hidden: true });
   const back = h("button", { class: "plot-back", onclick: () => actions.dismiss() }, "Voltar para a mesa");
-  const result = h("div", { class: "plot-result", hidden: true }, message, resume, next, back);
+  // parte por parte: seguir para a próxima parte daqui mesmo (nunca recebe o foco sozinho: um Enter
+  // distraído não pode ligar a máquina)
+  const goBtn = h("button", { class: "plot-go", onclick: () => actions.go() });
+  const goHint = h("p", { class: "plot-go-hint" });
+  const goWhy = h("p", { class: "plot-go-why", hidden: true });
+  const goBox = h("div", { class: "plot-go-box", hidden: true }, goBtn, goWhy, goHint);
+  const result = h("div", { class: "plot-result", hidden: true }, message, resume, next, goBox, back);
 
   const soundBox = h("input", { type: "checkbox", checked: sounds.enabled });
   soundBox.addEventListener("change", () => {
@@ -184,6 +192,13 @@ export function createPlotScreen(actions: PlotActions, sounds: SoundPrefs): Plot
     optional(message, v.message);
     optional(resume, v.resume);
     optional(next, v.next);
+    goBox.hidden = !v.go;
+    if (v.go) {
+      setText(goBtn, v.go.label);
+      goBtn.disabled = v.go.disabled;
+      setText(goHint, v.go.hint);
+      optional(goWhy, v.go.disabled ? v.go.why : undefined);
+    }
 
     setText(lockText, v.active ? "A mesa fica travada enquanto a máquina desenha. Dá para aproximar e mover a vista." : "A mesa continua travada até você voltar para ela.");
     if (soundBox.checked !== sounds.enabled && document.activeElement !== soundBox) soundBox.checked = sounds.enabled;

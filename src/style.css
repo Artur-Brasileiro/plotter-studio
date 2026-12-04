@@ -245,6 +245,21 @@ button.big { padding: 9px 14px; font-size: 15px; }
 .parts button { display: flex; justify-content: space-between; gap: 8px; width: 100%; text-align: left; }
 .parts button span:last-child { color: var(--ink-2); font-weight: 400; }
 
+/* ------------------------------------------------------------------ plotar parte por parte (passo 3) */
+.send-mode .seg-row button { padding: 7px 6px; }
+.parts-box { display: flex; flex-direction: column; gap: 6px; }
+.parts-box > button.quiet { align-self: flex-start; padding: 3px 7px; font-size: 12.5px; color: var(--ink-2); }
+.part-list { display: flex; flex-direction: column; gap: 3px; max-height: 330px; overflow-y: auto; }
+.part-item { display: grid; grid-template-columns: 22px 1fr auto; gap: 8px; align-items: center; width: 100%; text-align: left; padding: 6px 10px; }
+.part-item.on { background: var(--plan-wash); border-color: var(--plan); box-shadow: inset 3px 0 0 var(--plan); font-weight: 600; }
+.part-mark { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-size: 12px; font-weight: 600; background: var(--rule); color: var(--ink-2); }
+.part-item.on .part-mark { background: var(--plan); color: #fff; }
+.part-item.done .part-mark { background: var(--ok); color: #fff; }
+.part-item.done .part-name { color: var(--ink-2); }
+.part-item.resume .part-mark { background: #d99a00; color: #fff; }
+.part-time { color: var(--ink-2); font-weight: 400; font-size: 13px; white-space: nowrap; }
+.part-item.done .part-time { color: var(--ok); }
+
 /* ------------------------------------------------------------------ camadas (uma por caneta) */
 .layer-picker { display: flex; flex-direction: column; gap: 7px; }
 .layer-picker h3 { margin: 0; padding: 0; border: 0; }
@@ -347,6 +362,12 @@ dialog.settings:not([open]), dialog.sheet:not([open]) { display: none; }
 .settings-head { justify-content: space-between; border-bottom: 1px solid var(--rule); font-size: 17px; }
 .settings-foot { border-top: 1px solid var(--rule); background: var(--bench); border-radius: 0 0 10px 10px; }
 .settings-foot .spacer { flex: 1; }
+/* vetorizar: guardar em Meus trabalhos sem passar pela mesa */
+.trace-save { display: flex; gap: 8px; align-items: center; }
+.settings-foot .hint.saved-note { color: var(--ok); font-weight: 600; }
+dialog.trace:focus, dialog.trace:focus-visible { outline: none; }
+.trace-save-name { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+.trace-save-name input { width: 260px; font: inherit; color: var(--ink); padding: 6px 8px; border: 1px solid var(--rule-strong); border-radius: var(--radius); background: var(--field); }
 .settings button.close, .sheet button.close { border: 0; background: transparent; font-size: 18px; padding: 2px 8px; }
 .settings-main { flex: 1; min-height: 0; display: grid; grid-template-columns: 200px 1fr; }
 .settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 12px 8px; border-right: 1px solid var(--rule); background: var(--bench); overflow-y: auto; }
@@ -493,6 +514,12 @@ body.plotting .plotting-tag { display: inline-flex; }
 .plot-result { display: flex; flex-direction: column; gap: 10px; }
 .plot-message, .plot-resume, .plot-next { padding: 10px 12px; border-radius: 6px; background: #ffffff12; border: 1px solid #ffffff2e; color: #e3e8f3; font-size: 13.5px; line-height: 1.4; }
 .tone-failed .plot-message { background: #ff8a7e24; border-color: #ff8a7e80; color: #ffd9d4; }
+/* parte por parte: mandar a próxima parte sem voltar para a mesa */
+.plot-go-box { display: flex; flex-direction: column; gap: 7px; }
+.plot-screen .plot-go { min-height: 58px; font-size: 18px; font-weight: 700; background: #2f6fe0; border: 2px solid #8fb8ff; border-radius: 10px; }
+.plot-screen .plot-go:hover:not(:disabled) { background: #3d7cf0; border-color: #c2d8ff; }
+.plot-go-hint { font-size: 12.5px; color: #9aa6bf; line-height: 1.4; }
+.plot-go-why { padding: 8px 10px; border-radius: 6px; background: #f0c24a24; border: 1px solid #f0c24a66; color: #ffe7a8; font-size: 13px; line-height: 1.4; }
 .plot-screen .plot-back { min-height: 52px; margin-top: 4px; font-size: 17px; font-weight: 600; background: #fff; border-color: #fff; color: var(--ink); }
 .plot-screen .plot-back:hover:not(:disabled) { background: #e8ecf5; border-color: #e8ecf5; }
 

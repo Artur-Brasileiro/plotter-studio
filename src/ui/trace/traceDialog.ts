@@ -9,6 +9,7 @@ import { backgroundRgb, colorLayers, findPalette, lightOnDark, paperClass, strok
 import { borderMedian, colorfulness, DARK_BACKGROUND } from "../../core/trace/illus";
 import { analyzeImage, faintForPattern, suggestedMode, type ImageKind } from "../../core/trace/kind";
 import { strokeParts } from "../../core/trace/parts";
+import { cleanName } from "../../core/works";
 import { autoScale, DEFAULT_TRACE, STROKE_KIND, type TraceMode, type TraceOptions, type TraceResult } from "../../core/trace/traceImage";
 import type { GrayImage } from "../../core/trace/types";
 import { saveProfile } from "../../storage/profileStore";
@@ -94,14 +95,20 @@ interface PenGroup {
   readonly path: Path2D;
 }
 
+export interface TraceDialogOptions {
+  /** Guarda o resultado em "Meus trabalhos" sem colocá-lo na mesa (com `id`: por cima daquele trabalho) */
+  readonly saveWork?: (drawings: readonly Drawing[], opts: { name: string; id?: string }) => Promise<{ id: string; name: string } | undefined>;
+}
+
 /**
  * Tela de vetorização: a imagem vira traço de caneta aqui mesmo. À esquerda, a imagem e o resultado (com
  * zoom), na cor do papel e das canetas. À direita, de cima para baixo: o tipo de desenho, o papel e a
  * caneta, o tamanho, os poucos ajustes que mais mudam o resultado (o resto fica em "Mais ajustes"), as
  * camadas (por cor e, se a pessoa quiser, por traço fino e grosso, cada uma com a sua caneta) e o tempo de
- * máquina. "Colocar na mesa" cria um desenho por caneta, todos no mesmo conjunto.
+ * máquina. "Colocar na mesa" cria um desenho por caneta, todos no mesmo conjunto. "Guardar desenho" guarda
+ * esse mesmo conjunto em Meus trabalhos, sem passar pela mesa.
  */
-export function openTraceDialog(store: Store, file: File): void {
+export function openTraceDialog(store: Store, file: File, opts: TraceDialogOptions = {}): void {
   const dialog = h("dialog", { class: "sheet trace", "aria-label": "Vetorizar imagem" });
   document.body.append(dialog);
   const tracer = new Tracer();
@@ -295,6 +302,26 @@ export function openTraceDialog(store: Store, file: File): void {
   const timeChip = h("button", { class: "time-chip", hidden: true, title: "Ver os detalhes do tempo de máquina", onclick: () => timeBox.scrollIntoView({ behavior: "smooth", block: "center" }) });
   const sizeNote = h("p", { class: "hint" });
   const placeBtn = h("button", { class: "primary big", disabled: true, onclick: () => place() }, "Colocar na mesa");
+  // guardar em Meus trabalhos sem colocar na mesa: o nome aparece já preenchido, Enter guarda
+  /** O que já foi guardado daqui: com o mesmo nome, guardar de novo grava por cima */
+  let saved: { id: string; name: string; groups: PenGroup[] } | undefined;
+  const saveBtn = h(
+    "button",
+    { class: "big", disabled: true, hidden: !opts.saveWork, title: "Guarda o desenho em Meus trabalhos, sem colocar na mesa (Ctrl+S)", onclick: () => openSaveForm() },
+    "Guardar desenho",
+  );
+  const nameInput = h("input", { type: "text", maxLength: 80, "aria-label": "Nome do desenho em Meus trabalhos" });
+  const confirmSave = h("button", { class: "primary", onclick: () => void doSave() }, "Guardar");
+  const saveForm = h(
+    "div",
+    { class: "trace-save", hidden: true },
+    h("label", { class: "trace-save-name" }, "Guardar em Meus trabalhos como", nameInput),
+    confirmSave,
+    h("button", { class: "quiet", title: "Fechar sem guardar", "aria-label": "Fechar sem guardar", onclick: () => closeSaveForm() }, "✕"),
+  );
+  const FOOT_HINT = "Roda do mouse aproxima · arrastar move · dois cliques mostram tudo";
+  // (o rodapé também dá o recado de "guardado": os avisos flutuantes ficam por baixo desta tela)
+  const footHint = h("span", { class: "hint" }, FOOT_HINT);
   const fillBox = h("div", { class: "panel-section" });
   const illusBox = h("div", { class: "panel-section" });
   const photoBox = h("div", { class: "panel-section" });
@@ -318,7 +345,7 @@ export function openTraceDialog(store: Store, file: File): void {
   const schedule = (delay = 650) => {
     if (!started) return;
     fresh = false;
-    placeBtn.disabled = true;
+    syncReady();
     estimator.cancel();
     draw();
     if (timer) clearTimeout(timer);
@@ -889,7 +916,7 @@ export function openTraceDialog(store: Store, file: File): void {
       renderLayers();
       if (had) layerBox.querySelector<HTMLInputElement>('input[aria-label="Fino até"]')?.focus();
     }
-    placeBtn.disabled = !fresh || groups.length === 0;
+    syncReady();
     draw();
     void estimate();
   }
@@ -1004,7 +1031,7 @@ export function openTraceDialog(store: Store, file: File): void {
         viewButtons.forEach((b, i) => b.classList.toggle("active", i === 0));
       }
       renderLayers();
-      placeBtn.disabled = groups.length === 0;
+      syncReady();
       emptyNote.hidden = r.geometry.subpaths.length > 0;
       if (!emptyNote.hidden)
         emptyNote.textContent = `Não achei traço nenhum com estes ajustes. ${s.mode === "illus" ? "Experimente o estilo Detalhado." : s.mode === "photo" ? "Leve “Claro ou escuro” para a direita." : "Aumente a Tinta, ou diminua o Traço mínimo."}`;
@@ -1019,14 +1046,103 @@ export function openTraceDialog(store: Store, file: File): void {
   }
 
   // ------------------------------------------------------------------ colocar na mesa
-  function place() {
-    if (!img || !result || !fresh || !groups.length) return;
+  /** O resultado está pronto (traçado terminado, com traço) para ir para a mesa ou ser guardado? */
+  function ready(): boolean {
+    return !!img && !!result && fresh && groups.length > 0;
+  }
+  /** Nome do desenho: o da imagem e o tipo */
+  function drawingName(): string {
+    return `${img!.name.replace(/\.[^.]+$/, "")} (${MODE_NAME[s.mode].toLowerCase()})`;
+  }
+
+  /** Um desenho por caneta, todos no mesmo conjunto: na mesa eles andam juntos, e cada caneta é plotada em separado. */
+  function buildDrawings(): Drawing[] {
     const m = placement();
     const def = penOf(profile(), undefined).id;
-    const name = `${img.name.replace(/\.[^.]+$/, "")} (${MODE_NAME[s.mode].toLowerCase()})`;
-    // um desenho por caneta, todos no mesmo conjunto: na mesa eles andam juntos, e cada caneta é plotada em separado
+    const name = drawingName();
     const set = groups.length > 1 ? crypto.randomUUID() : undefined;
-    const made: Drawing[] = groups.map((g) => createDrawing(crypto.randomUUID(), name, { subpaths: g.subpaths }, m, g.pen.id === def ? undefined : g.pen.id, set));
+    return groups.map((g) => createDrawing(crypto.randomUUID(), name, { subpaths: g.subpaths }, m, g.pen.id === def ? undefined : g.pen.id, set));
+  }
+
+  /** Acende e apaga "Colocar na mesa" e "Guardar desenho" (guardado e sem mudança: "✓ Guardado"). */
+  function syncReady() {
+    const ok = ready();
+    placeBtn.disabled = !ok;
+    const same = ok && !!saved && saved.groups === groups;
+    saveBtn.disabled = !ok || same;
+    saveBtn.textContent = same ? "✓ Guardado" : "Guardar desenho";
+    confirmSave.disabled = !ok;
+    footHint.textContent = same ? `✓ Está em Meus trabalhos como “${saved!.name}”.` : FOOT_HINT;
+    footHint.classList.toggle("saved-note", same);
+  }
+
+  function syncConfirm() {
+    confirmSave.textContent = saved && cleanName(nameInput.value) === saved.name ? "Guardar por cima" : "Guardar";
+  }
+  nameInput.addEventListener("input", syncConfirm);
+  nameInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void doSave();
+    } else if (e.key === "Escape") {
+      // Esc aqui só fecha o campo do nome, não a tela
+      e.preventDefault();
+      e.stopPropagation();
+      closeSaveForm();
+    }
+  });
+
+  function openSaveForm() {
+    if (!opts.saveWork) return;
+    if (!ready()) {
+      footHint.textContent = started ? "Espere o traçado terminar para guardar." : "Escolha o tipo de desenho primeiro: o traçado começa no clique.";
+      return;
+    }
+    nameInput.value = saved?.name ?? drawingName();
+    syncConfirm();
+    saveForm.hidden = false;
+    footHint.hidden = true;
+    saveBtn.hidden = true;
+    nameInput.focus();
+    nameInput.select();
+  }
+  function closeSaveForm() {
+    const hadFocus = saveForm.contains(document.activeElement);
+    saveForm.hidden = true;
+    footHint.hidden = false;
+    saveBtn.hidden = !opts.saveWork;
+    // o campo sumiu com o foco nele: o foco volta para a tela (senão ele cai fora dela e o teclado para de responder aqui)
+    if (hadFocus) dialog.focus({ preventScroll: true });
+  }
+
+  /** Guarda em Meus trabalhos. Mesmo nome do que já foi guardado daqui: grava por cima; outro nome: um trabalho novo. */
+  async function doSave() {
+    if (!opts.saveWork || !ready() || confirmSave.dataset.busy) return;
+    const name = cleanName(nameInput.value);
+    const id = saved && saved.name === name ? saved.id : undefined;
+    const atGroups = groups;
+    confirmSave.dataset.busy = "1";
+    confirmSave.disabled = true;
+    try {
+      const meta = await opts.saveWork(buildDrawings(), { name, ...(id ? { id } : {}) });
+      if (!meta) return;
+      saved = { id: meta.id, name: meta.name, groups: atGroups };
+      closeSaveForm();
+      toast(
+        `“${meta.name}” ${id ? "foi atualizado" : "foi guardado"} em Meus trabalhos. Para usar depois: Meus trabalhos → Abrir (ou Juntar à mesa).`,
+        "info",
+        8000,
+      );
+    } finally {
+      delete confirmSave.dataset.busy;
+      syncReady();
+    }
+  }
+
+  function place() {
+    if (!ready()) return;
+    const name = drawingName();
+    const made = buildDrawings();
     store.commit("Vetorizar imagem", (doc) => made.reduce(addDrawing, doc));
     store.setSelection(made.map((d) => d.id));
     toast(made.length > 1 ? `“${name}” está na mesa, em ${made.length} camadas (uma por caneta).` : `“${name}” está na mesa.`);
@@ -1034,6 +1150,7 @@ export function openTraceDialog(store: Store, file: File): void {
   }
 
   function close() {
+    document.removeEventListener("keydown", onSaveKey, true);
     if (timer) clearTimeout(timer);
     tracer.cancel();
     estimator.cancel();
@@ -1053,8 +1170,20 @@ export function openTraceDialog(store: Store, file: File): void {
   append(dialog, [
     h("header", { class: "settings-head" }, title, h("button", { class: "close", title: "Fechar sem colocar na mesa", "aria-label": "Fechar", onclick: close }, "✕")),
     h("div", { class: "trace-main" }, stage, side),
-    h("footer", { class: "settings-foot" }, h("span", { class: "hint" }, "Roda do mouse aproxima · arrastar move · dois cliques mostram tudo"), h("span", { class: "spacer" }), timeChip, h("button", { onclick: close }, "Cancelar"), placeBtn),
+    h("footer", { class: "settings-foot" }, footHint, h("span", { class: "spacer" }), timeChip, saveForm, h("button", { onclick: close }, "Cancelar"), saveBtn, placeBtn),
   ]);
+  // Ctrl+S com esta tela aberta guarda o desenho em Meus trabalhos (a mesa não muda). Ouvido no documento:
+  // funciona mesmo com o foco fora de um campo da tela.
+  dialog.tabIndex = -1;
+  const onSaveKey = (e: KeyboardEvent) => {
+    if (!dialog.open || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || (e.key !== "s" && e.key !== "S")) return;
+    const t = e.target as Node | null;
+    if (t && t !== document.body && t !== document.documentElement && !dialog.contains(t)) return; // é de outra tela
+    e.preventDefault();
+    if (!saveForm.hidden) void doSave();
+    else openSaveForm();
+  };
+  document.addEventListener("keydown", onSaveKey, true);
   renderMode();
   setView("original");
   dialog.showModal();

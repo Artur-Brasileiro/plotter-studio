@@ -191,3 +191,64 @@ describe("tela de plotagem: como o trabalho terminou", () => {
     expect(v.resume).toContain("Retomar de onde parou");
   });
 });
+
+describe("tela de plotagem: parte por parte", () => {
+  const ended = (state: JobProgress["state"], over: Partial<PlotInput> = {}) => plotView(input({ job: job({ state, endedAt: 601_000, acked: state === "finished" ? 1000 : 400 }), ...over }), 900_000);
+  const part = { index: 2, total: 10 };
+
+  it("parte concluída: diz qual foi, quantas faltam e oferece mandar a próxima ali mesmo", () => {
+    const v = ended("finished", { part, nextPart: { index: 3, estS: 1500, left: 7 }, blockers: [] });
+    expect(v.title).toBe("Parte 3 de 10 concluída");
+    expect(v.next).toBe("Faltam 7 partes. A próxima é a parte 4 de 10 (~25 min).");
+    expect(v.go).toEqual({ label: "▶ Enviar a parte 4 de 10", hint: expect.stringContaining("Não mexa no papel"), disabled: false, why: undefined });
+  });
+
+  it("falta uma só: diz no singular", () => {
+    expect(ended("finished", { part: { index: 8, total: 10 }, nextPart: { index: 9, estS: 600, left: 1 } }).next).toBe("Falta 1 parte. A próxima é a parte 10 de 10 (~10 min).");
+  });
+
+  it("a máquina ainda não pode receber (sem Home, andando): o botão fica apagado e diz por quê", () => {
+    const v = ended("finished", { part, nextPart: { index: 3, estS: 1500, left: 7 }, blockers: ["Faça o Home antes de desenhar.", "Outra coisa."] });
+    expect(v.go?.disabled).toBe(true);
+    expect(v.go?.why).toBe("Faça o Home antes de desenhar.");
+  });
+
+  it("a última parte que faltava: acabou, sem botão de seguir", () => {
+    const v = ended("finished", { part: { index: 9, total: 10 } });
+    expect(v.title).toBe("Parte 10 de 10 concluída");
+    expect(v.next).toBe("Todas as 10 partes foram plotadas.");
+    expect(v.go).toBeUndefined();
+  });
+
+  it("acabaram as partes de uma camada e há outra caneta: diz as duas coisas", () => {
+    const v = ended("finished", { part: { index: 4, total: 5 }, layer: { index: 0, count: 2, penName: "Verde 0,4" }, next: { index: 1, penName: "Fina 0,03" } });
+    expect(v.next).toMatch(/^As 5 partes desta camada foram plotadas. Agora a camada 2: Fina 0,03/);
+    expect(v.go).toBeUndefined();
+  });
+
+  it("parte parada no meio: continua dela mesma até o fim da parte", () => {
+    const v = ended("stopped", { part, canResume: true, blockers: [] });
+    expect(v.title).toBe("Desenho parado");
+    expect(v.resume).toContain("continuar a parte 3 de onde parou");
+    expect(v.go?.label).toBe("↻ Continuar a parte 3");
+    expect(v.go?.disabled).toBe(false);
+  });
+
+  it("parte parada antes de desenhar: manda a parte de novo", () => {
+    const v = ended("failed", { part, canResume: false, blockers: ["Conecte a máquina."] });
+    expect(v.resume).toBeUndefined();
+    expect(v.go?.label).toBe("▶ Enviar a parte 3 de novo");
+    expect(v.go?.disabled).toBe(true);
+    expect(v.go?.why).toBe("Conecte a máquina.");
+  });
+
+  it("enquanto a parte está sendo desenhada não há botão de seguir", () => {
+    expect(plotView(input({ part, nextPart: { index: 3, estS: 1500, left: 7 } }), NOW).go).toBeUndefined();
+  });
+
+  it("o desenho inteiro (sem partes) continua como antes", () => {
+    expect(ended("finished").go).toBeUndefined();
+    expect(ended("stopped", { canResume: true }).go).toBeUndefined();
+    expect(ended("finished", { part: { index: 0, total: 1 } }).title).toBe("Desenho concluído");
+  });
+});

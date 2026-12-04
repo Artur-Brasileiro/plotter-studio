@@ -1,6 +1,6 @@
-# Progresso da v3 (começou na noite de 21 para 22/11/2026; última entrada: 30/11/2026)
+# Progresso da v3 (começou na noite de 21 para 22/11/2026; última entrada: 03/12/2026)
 
-Ramo: `v3-regras-e-vetorizador`. **Nada foi publicado**: a versão no ar (ramo `main`) não mudou.
+Ramo: `v3-regras-e-vetorizador`. O site (ramo `main`) é publicado a partir deste ramo quando o Artur pede (o último foi em 03/12/2026).
 **Nada foi enviado para a máquina real**: tudo foi testado com testes automáticos, com o simulador (`?sim=1`)
 e num Chrome dirigido por script. O que só a máquina pode confirmar está em [TESTES.md](TESTES.md), "Roteiro da v3".
 
@@ -287,6 +287,35 @@ um pouco era quase impossível voltar a deixá-lo reto. Pediu uma trava de propo
   partir do ângulo antigo (30 + 90 dava 90). Agora dá 120.
 - Conferido no navegador com o mouse de verdade (roteiro de teste automático): canto puxado torto mantém a
   proporção (1,2632 antes e depois), com e sem Shift; 87,5° encaixa em 90 exatos; −3° encaixa em 0.
+
+## Acrescentado em 03/12/2026: guardar o desenho na tela de vetorizar, e plotar parte por parte
+
+Pedidos do Artur. Testado com testes automáticos e num Chrome dirigido por script, com o simulador; **nada rodou
+na máquina**. Publicado no site a pedido dele ("já sobe").
+
+- **Guardar desenho na tela de vetorizar.** Antes era preciso colocar a imagem na mesa para só então guardar em
+  Meus trabalhos. Agora o rodapé da tela de vetorizar tem "Guardar desenho" (ou Ctrl+S ali): aparece o nome já
+  preenchido (o da imagem e o tipo), Enter guarda. A mesa não muda. O botão vira "✓ Guardado" e o rodapé diz o
+  nome; mudou um ajuste, o botão volta. Guardar de novo com o mesmo nome grava por cima do que a tela acabou de
+  guardar ("Guardar por cima"); com outro nome, vira outro trabalho (dá para guardar duas versões da mesma imagem).
+  O trabalho guardado é o mesmo conjunto que "Colocar na mesa" faria, no mesmo lugar da folha, com miniatura.
+- **Plotar parte por parte.** As partes de ~25 min já existiam (passo 2, para baixar; e escondidas no seletor "O
+  que enviar" do passo 3), mas o envio direto era, na prática, tudo de uma vez. Agora, num desenho com mais de uma
+  parte, o passo 3 pergunta "Como plotar: Tudo de uma vez / Parte por parte" (a escolha fica lembrada). Parte por
+  parte mostra a lista das partes, com o tempo de cada uma; o botão diz "Enviar a parte 1 de 5". Quando a parte
+  termina, a tela de plotagem diz "Parte 1 de 5 concluída · Faltam 4 partes" e oferece "Enviar a parte 2 de 5"
+  ali mesmo, sem voltar para a mesa (pode esperar o quanto quiser antes). As partes feitas ficam com ✓, também
+  depois de recarregar a página, enquanto o desenho for o mesmo; "Desmarcar as partes feitas" zera.
+- **Parte parada no meio** (Parar, cabo, alarme): a tela oferece "Continuar a parte 2", que vai só até o fim
+  daquela parte (o gerador ganhou `untilDescent`; `docs/REGRAS_GCODE.md`, regra 14). Se ela parou antes de
+  desenhar, a oferta é mandar a parte de novo. O botão fica apagado, dizendo por quê, enquanto a máquina não
+  pode receber (sem Home, ainda andando, desconectada).
+- **Com mais de uma caneta**, a última parte da camada chama a próxima camada, como antes.
+
+Conferido: 394 arquivos sorteados de "retomada de uma parte" passam no leitor independente e na auditoria (além
+dos de antes); no simulador, um desenho de 5 partes: parte 1 → "Enviar a parte 2" → parar a 35% → "Continuar a
+parte 2" (3.722 linhas em vez de 5.731, termina no fim da parte 2) → de volta à mesa, a lista com 1 e 2 feitas e a 3
+escolhida; com duas canetas, as 3 partes da verde e depois a camada preta.
 
 ## Acrescentado em 30/11/2026: abrir G-code, "Meus trabalhos" e borracha
 

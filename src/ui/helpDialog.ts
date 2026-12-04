@@ -25,6 +25,7 @@ export function createHelpDialog(): { open(): void } {
         "Traga o que você quer plotar com o botão “Trazer desenho”: uma imagem (PNG ou JPG, que vira traço de caneta ali mesmo), um arquivo SVG, um texto, ou um G-code feito em outro programa (ele vira desenho, que dá para mover e ajustar).",
         list(
           "Imagem: escolha o tipo na tela que abre. Traço para desenho que já é de linhas, Preto e branco para nanquim e gravura, Ilustração para pintura ou desenho colorido, Foto para fotografia.",
+          "Gostou do resultado da imagem? “Guardar desenho”, no rodapé da mesma tela (ou Ctrl+S), guarda ele em “Meus trabalhos” sem precisar colocar na mesa.",
           "Imagem com mais de uma cor: na mesma tela, “Cores da imagem” mostra as cores que o programa achou, e você escolhe a caneta de cada uma. O tempo de máquina aparece no rodapé, e muda a cada ajuste.",
           "A parte clara da mesa é a sua folha. O desenho já cai dentro dela. Papel preto ou colorido? Escolha em “Papel”, na barra de cima: a tela mostra o desenho como vai ficar.",
           "Tudo o que está na mesa aparece na lista “Na mesa”. Clique numa linha da lista, ou no próprio desenho, para mover, girar ou mudar o tamanho; “Soltar” deixa de selecionar. “Encaixar na folha” faz ele ocupar o máximo possível.",
@@ -53,7 +54,8 @@ export function createHelpDialog(): { open(): void } {
           "Enquanto a máquina desenha, a tela muda: mostra quanto já foi e quanto falta, com um botão “Parar” bem grande. A mesa fica travada, para ninguém mexer no desenho sem querer; dá para aproximar e mover a vista.",
           "“Pausar” levanta a caneta e espera. “Parar” encerra, mantendo a posição.",
           "Quando o desenho termina, toca um som (dá para desligar na própria tela) e aparece “Voltar para a mesa”.",
-          "Se parar no meio (faltou luz, a caneta falhou), a opção “Retomar de onde parou” aparece em “O que enviar”. Não mexa no papel.",
+          "Desenho longo vem dividido em partes de ~25 min. Em “Como plotar”, escolha “Parte por parte”: a máquina faz uma parte, para, e a tela oferece a próxima quando você quiser. As partes feitas ficam com ✓.",
+          "Se parar no meio (faltou luz, a caneta falhou), a opção “Retomar de onde parou” aparece em “O que enviar” (ou, parte por parte, “Continuar a parte”). Não mexa no papel.",
           "Com mais de uma caneta, cada uma é uma camada: plote na ordem da lista e troque só a caneta entre uma e outra. As cruzes na borda de baixo têm que cair uma em cima da outra.",
         ),
       ),

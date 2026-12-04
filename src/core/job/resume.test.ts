@@ -5,7 +5,7 @@ import { DEFAULT_JOB_SETTINGS } from "../store";
 import { auditGcode, auditOptionsOf } from "./audit";
 import { generateGcode } from "./gcode";
 import { planJob } from "./pipeline";
-import { parseWhat, planSignature, resumeDescent, sendSpan } from "./resume";
+import { nextPart, parseWhat, partRange, planSignature, resumeDescent, resumeInPart, sendSpan, whatValue, withoutParts, withPartDone, type SendWhat } from "./resume";
 import { machineDrawing, makePlan, stroke } from "./testPlan";
 import type { JobPlan } from "./types";
 
@@ -38,6 +38,12 @@ describe("parseWhat / sendSpan", () => {
     expect(parseWhat("r812")).toEqual({ kind: "resume", from: 812 });
     expect(parseWhat("qualquer coisa")).toEqual({ kind: "all" });
     expect(parseWhat("r-1")).toEqual({ kind: "all" });
+    expect(parseWhat("r812p3")).toEqual({ kind: "resume", from: 812, part: 3 });
+    expect(parseWhat("r812p")).toEqual({ kind: "all" });
+  });
+  it("whatValue é o contrário de parseWhat", () => {
+    const all: SendWhat[] = [{ kind: "all" }, { kind: "part", part: 0 }, { kind: "part", part: 7 }, { kind: "resume", from: 812 }, { kind: "resume", from: 9, part: 2 }];
+    for (const w of all) expect(parseWhat(whatValue(w))).toEqual(w);
   });
   it("a retomada vai do instante daquela descida até o fim", () => {
     const plan = planJob(doc(machineDrawing("a", dashes(10, 4))), P, JOB);
@@ -238,5 +244,106 @@ describe("o G-code sai com o trabalho do PLANO", () => {
     expect(g).toContain("; modo: fixo F500");
     expect(g.filter((l) => /^G1 F/.test(l)).every((l) => l === "G1 F500")).toBe(true);
     expect(g.some((l) => /^X.* F\d/.test(l))).toBe(false);
+  });
+});
+
+describe("plotar parte por parte", () => {
+  // 2.500 tracinhos: o plano sai em várias partes de ~25 min
+  const plan = planJob(doc(machineDrawing("a", dashes(50, 50, 1.5, 40, 40, 5))), P, JOB);
+  const parts = plan.stats.parts;
+  const all = descentStarts(text(plan));
+
+  it("partRange: as partes cobrem todas as descidas, em ordem, sem buraco", () => {
+    expect(parts).toBeGreaterThan(2);
+    let at = 0;
+    for (let p = 0; p < parts; p++) {
+      const r = partRange(plan, p);
+      expect(r.first).toBe(at);
+      expect(r.end).toBeGreaterThan(r.first);
+      for (let i = r.first; i < r.end; i++) expect(plan.descents[i].part).toBe(p);
+      at = r.end;
+    }
+    expect(at).toBe(plan.descents.length);
+    expect(partRange(plan, parts)).toEqual({ first: plan.descents.length, end: plan.descents.length });
+  });
+
+  it("sendSpan de uma parte e da retomada de uma parte terminam onde a parte seguinte começa", () => {
+    const r1 = partRange(plan, 1);
+    const end1 = plan.descents[r1.end].tDownS;
+    expect(sendSpan(plan, { kind: "part", part: 1 })).toEqual({ t0: plan.descents[r1.first].tDownS, t1: end1 });
+    expect(sendSpan(plan, { kind: "resume", from: r1.first + 5, part: 1 })).toEqual({ t0: plan.descents[r1.first + 5].tDownS, t1: end1 });
+    // a última parte vai até o fim
+    expect(sendSpan(plan, { kind: "part", part: parts - 1 }).t1).toBe(plan.stats.estimate.totalS);
+  });
+
+  it("nextPart: a seguinte que falta; depois, a primeira que ficou para trás; todas feitas, nenhuma", () => {
+    expect(nextPart(5, [])).toBe(0);
+    expect(nextPart(5, [0], 0)).toBe(1);
+    expect(nextPart(5, [0, 1, 2], 2)).toBe(3);
+    expect(nextPart(5, [0, 2, 3, 4], 4)).toBe(1);
+    expect(nextPart(5, [1, 2], 2)).toBe(3);
+    expect(nextPart(5, [0, 1, 2, 3, 4], 4)).toBeUndefined();
+    expect(nextPart(1, [], 0)).toBe(0);
+  });
+
+  it("withPartDone / withoutParts: por plano, sem repetir, só os mais recentes", () => {
+    let log = withPartDone({}, "a", 2);
+    log = withPartDone(log, "a", 0);
+    log = withPartDone(log, "a", 2);
+    expect(log).toEqual({ a: [0, 2] });
+    for (let i = 0; i < 10; i++) log = withPartDone(log, `x${i}`, 0, 4);
+    expect(Object.keys(log)).toEqual(["x6", "x7", "x8", "x9"]);
+    expect(withoutParts(log, "x8")).toEqual({ x6: [0], x7: [0], x9: [0] });
+  });
+
+  it("resumeInPart: repete a descida anterior, mas nunca volta para a parte de antes", () => {
+    const r = partRange(plan, 2);
+    expect(resumeInPart(plan, plan.descents[r.first + 10].first, 2)).toBe(r.first + 9);
+    // parou na 2ª descida da parte: retoma da 1ª (não da última da parte 1, que já terminou)
+    expect(resumeInPart(plan, plan.descents[r.first + 1].first, 2)).toBe(r.first);
+    // parou na 1ª descida, ou antes de desenhar (aquecimento): manda a parte de novo
+    expect(resumeInPart(plan, plan.descents[r.first].last, 2)).toBeUndefined();
+    expect(resumeInPart(plan, -1, 2)).toBeUndefined();
+    // um traço de outra parte não é desta
+    expect(resumeInPart(plan, plan.descents[r.end + 3].first, 2)).toBeUndefined();
+  });
+
+  it("a retomada de uma parte vai só até o fim da parte, e a parte seguinte continua dali", () => {
+    for (let p = 0; p < parts; p++) {
+      const { first, end } = partRange(plan, p);
+      for (const from of [first, first + 1, Math.floor((first + end) / 2), end - 1]) {
+        const g = text(plan, { fromDescent: from, untilDescent: end });
+        expect(descentStarts(g), `parte ${p + 1}, da descida ${from}`).toEqual(all.slice(from, end));
+        if (end < plan.descents.length) expect(g[1]).toBe(`; e para antes da descida ${end + 1} (fim da parte)`);
+        else expect(g.join("\n")).not.toMatch(/fim da parte/);
+        const a = auditGcode(g, P, auditOptionsOf(plan));
+        expect(a.problems.filter((x) => x.level === "error"), `parte ${p + 1}, da descida ${from}`).toEqual([]);
+        expect(a.maxLineLength).toBeLessThan(70);
+      }
+    }
+  });
+
+  it("um fim que não faz sentido (antes do começo, além do plano) vale como 'até o fim'", () => {
+    const tail = all.slice(100);
+    expect(descentStarts(text(plan, { fromDescent: 100, untilDescent: 50 }))).toEqual(tail);
+    expect(descentStarts(text(plan, { fromDescent: 100, untilDescent: 100 }))).toEqual(tail);
+    expect(descentStarts(text(plan, { fromDescent: 100, untilDescent: 99999 }))).toEqual(tail);
+    // sem retomada, o fim não muda nada
+    expect(text(plan, { untilDescent: 10 })).toEqual(text(plan));
+  });
+});
+
+describe("retomada de uma parte numa camada com cruzes de registro", () => {
+  const d = doc(machineDrawing("fino", dashes(50, 50, 1.5, 40, 40, 5), "fina"), machineDrawing("grosso", dashes(8, 3, 2, 60, 300), "preta"));
+  const plan = planJob(d, P, JOB, { penId: "fina" });
+  it("refaz a 1ª cruz, desenha até o fim da parte e não faz a cruz do fim (ela é da última parte)", () => {
+    expect(plan.stats.parts).toBeGreaterThan(2);
+    const { first, end } = partRange(plan, 1);
+    const g = text(plan, { fromDescent: first + 4, untilDescent: end });
+    const starts = descentStarts(g);
+    expect(starts[0]).toBe("G0 X16.00 Y12.00");
+    expect(starts.slice(1)).toEqual(descentStarts(text(plan)).slice(first + 4, end));
+    expect(starts).not.toContain("G0 X576.00 Y12.00");
+    expect(auditGcode(g, P, auditOptionsOf(plan)).problems.filter((x) => x.level === "error")).toEqual([]);
   });
 });

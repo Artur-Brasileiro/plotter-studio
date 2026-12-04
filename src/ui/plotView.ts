@@ -58,6 +58,21 @@ export interface PlotInput {
   readonly allLayersDone?: boolean;
   /** Parou no meio e ficou guardado de onde retomar */
   readonly canResume?: boolean;
+  /** Plotando parte por parte: qual parte é esta (uma parte, ou a retomada de uma parte) */
+  readonly part?: { readonly index: number; readonly total: number };
+  /** Terminou esta parte e ainda falta alguma: qual é a próxima, quanto ela leva (s) e quantas faltam */
+  readonly nextPart?: { readonly index: number; readonly estS: number; readonly left: number };
+  /** O que impede de mandar a máquina agora (sem Home, ainda andando...). Vazio: pode mandar. */
+  readonly blockers?: readonly string[];
+}
+
+/** Botão para seguir sem voltar para a mesa: mandar a próxima parte, ou continuar a parte que parou */
+export interface PlotGo {
+  readonly label: string;
+  readonly hint: string;
+  readonly disabled: boolean;
+  /** Por que não dá para mandar agora */
+  readonly why?: string;
 }
 
 export interface PlotView {
@@ -89,6 +104,8 @@ export interface PlotView {
   readonly message?: string;
   /** Parou no meio: como continuar */
   readonly resume?: string;
+  /** Plotando parte por parte: o botão de seguir */
+  readonly go?: PlotGo;
 }
 
 const TITLE: Record<PlotPhase, string> = {
@@ -132,20 +149,47 @@ export function plotView(inp: PlotInput, now: number): PlotView {
   const layer = inp.layer && inp.layer.count > 1 ? inp.layer : undefined;
   const err = active ? j.error : undefined;
 
+  const part = inp.part && inp.part.total > 1 ? inp.part : undefined;
+  const blockers = inp.blockers ?? [];
+  const go = (label: string, hint: string): PlotGo => ({ label, hint, disabled: blockers.length > 0, why: blockers[0] });
+
   let next: string | undefined;
-  if (phase === "finished" && layer) {
+  let goNext: PlotGo | undefined;
+  if (phase === "finished" && part && inp.nextPart) {
+    const k = inp.nextPart.index + 1;
+    const left = inp.nextPart.left;
+    next = `${left === 1 ? "Falta 1 parte" : `Faltam ${left} partes`}. A próxima é a parte ${k} de ${part.total} (~${fmtDuration(inp.nextPart.estS)}).`;
+    goNext = go(`▶ Enviar a parte ${k} de ${part.total}`, "Não mexa no papel nem na caneta. Pode fazer uma pausa antes: a máquina espera o tempo que for.");
+  } else if (phase === "finished" && layer) {
+    const parts = part ? `As ${part.total} partes desta camada foram plotadas. ` : "";
     if (inp.next)
       next =
-        `Agora a camada ${inp.next.index + 1}: ${inp.next.penName}. Troque a caneta sem mexer no papel e envie. ` +
+        `${parts}Agora a camada ${inp.next.index + 1}: ${inp.next.penName}. Troque a caneta sem mexer no papel e envie. ` +
         "A primeira coisa que ela desenha é a cruz de registro: se não cair em cima da cruz da camada anterior, pare e ajuste o desvio dessa caneta em Configurações → Estojo de canetas.";
-    else if (inp.allLayersDone) next = "Todas as camadas foram plotadas.";
+    else if (inp.allLayersDone) next = `${parts}Todas as camadas foram plotadas.`;
+  } else if (phase === "finished" && part) {
+    next = `Todas as ${part.total} partes foram plotadas.`;
+  }
+
+  // parte que parou no meio: continua dela mesma, sem voltar para a mesa
+  const halted = phase === "stopped" || phase === "failed";
+  let resume: string | undefined;
+  if (halted && part) {
+    if (inp.canResume) {
+      resume = `Dá para continuar a parte ${part.index + 1} de onde parou: ela vai até o fim desta parte, e depois vem a próxima. Não mexa no papel.`;
+      goNext = go(`↻ Continuar a parte ${part.index + 1}`, "Começa aquecendo o servo e refaz o último traço, por segurança. Se a máquina perdeu a posição, faça o Home antes.");
+    } else {
+      goNext = go(`▶ Enviar a parte ${part.index + 1} de novo`, "Ela parou antes de desenhar: a parte vai inteira, do começo. Não mexa no papel.");
+    }
+  } else if (halted && inp.canResume) {
+    resume = "Dá para continuar de onde parou: no passo 3, “O que enviar” já vem em “Retomar de onde parou”. Não mexa no papel.";
   }
 
   return {
     phase,
     active,
     tone: TONE[phase],
-    title: phase === "finished" && layer ? `Camada ${layer.index + 1} concluída` : TITLE[phase],
+    title: phase === "finished" && part ? `Parte ${part.index + 1} de ${part.total} concluída` : phase === "finished" && layer ? `Camada ${layer.index + 1} concluída` : TITLE[phase],
     name: inp.name,
     detail: layer ? `Camada ${layer.index + 1} de ${layer.count} · ${layer.penName}` : undefined,
     frac,
@@ -176,9 +220,7 @@ export function plotView(inp: PlotInput, now: number): PlotView {
     stopDisabled: phase === "stopping",
     next,
     message: !active && phase !== "finished" ? j.message : undefined,
-    resume:
-      (phase === "stopped" || phase === "failed") && inp.canResume
-        ? "Dá para continuar de onde parou: no passo 3, “O que enviar” já vem em “Retomar de onde parou”. Não mexa no papel."
-        : undefined,
+    resume,
+    go: goNext,
   };
 }

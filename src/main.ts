@@ -198,6 +198,7 @@ const plotScreen = createPlotScreen(
     feed: (change) => send.actions.feed(change),
     emergency: () => send.actions.emergency(),
     dismiss: () => send.actions.dismiss(),
+    go: () => send.actions.go(),
   },
   sounds,
 );
@@ -293,7 +294,7 @@ window.addEventListener(
 
 // tela de vetorização (imagem → traço): carregada sob demanda, porque é a parte mais pesada
 openTracer = (file) => {
-  void import("./ui/trace/traceDialog").then((m) => m.openTraceDialog(store, file)).catch((e) => {
+  void import("./ui/trace/traceDialog").then((m) => m.openTraceDialog(store, file, { saveWork: (drawings, o) => works.saveDrawings(drawings, o) })).catch((e) => {
     console.error(e);
     toast("Não consegui abrir a vetorização.", "error");
   });

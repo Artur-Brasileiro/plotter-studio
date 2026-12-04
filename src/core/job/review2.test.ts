@@ -251,7 +251,10 @@ function expectedDescents(plan: JobPlan, opts: GcodeOptions, profile: MachinePro
   if (opts.fromDescent !== undefined && ds.length) {
     const from = Math.min(Math.max(Math.trunc(opts.fromDescent), 0), ds.length - 1);
     const firstIsCross = plan.strokes[ds[0].first]?.drawingId === CROSS_ID;
-    chosen = [...(from > 0 && firstIsCross ? [ds[0]] : []), ...ds.slice(from)];
+    // retomada de uma parte: até antes da descida `untilDescent` (fora do intervalo = até o fim)
+    const u = opts.untilDescent;
+    const until = u !== undefined && u > from && u < ds.length ? Math.trunc(u) : ds.length;
+    chosen = [...(from > 0 && firstIsCross ? [ds[0]] : []), ...ds.slice(from, until)];
   } else if (opts.part !== undefined) chosen = ds.filter((d) => d.part === opts.part);
   return chosen.map((d) => {
     const path: string[] = [];
@@ -734,7 +737,9 @@ describe("FIRME — sorteio: arquivo inteiro, cada parte e retomadas de várias 
   for (const seed of [20261122, 7, 101]) {
     it(`semente ${seed}: formato, zona, traços iguais aos do plano, servo dentro do limite, e a auditoria concorda com o replay`, () => {
       const r = rng(seed);
-      const stats = { plans: 0, files: 0, parts: 0, resumes: 0, checkpoints: 0, waits: 0, rests: 0, rewarm: 0, cross: 0, multi: 0, offset: 0, relift: 0, closed: 0, dynamicFeeds: 0 };
+      // sorteador à parte para a retomada de uma parte: não muda a sequência dos casos de antes
+      const rp = rng(seed ^ 0x5eed);
+      const stats = { plans: 0, files: 0, parts: 0, resumes: 0, partResumes: 0, checkpoints: 0, waits: 0, rests: 0, rewarm: 0, cross: 0, multi: 0, offset: 0, relift: 0, closed: 0, dynamicFeeds: 0 };
       for (let c = 0; c < 45; c++) {
         const { doc: d, profile, job } = randomCase(r);
         expect(validateProfile(profile)).toEqual([]);
@@ -779,12 +784,20 @@ describe("FIRME — sorteio: arquivo inteiro, cada parte e retomadas de várias 
             if ((x.bucket ?? 0) > 3 && r() < 0.1) froms.add(i); // balde cheio: a retomada descansa e reaquece
           });
           for (const f of froms) if (f >= 0 && f < N) jobs.push({ fromDescent: f });
+          // retomada de uma parte (plotando parte por parte): de um ponto sorteado até o fim daquela parte
+          for (let p = 0; p < plan.stats.parts && plan.stats.parts > 1; p++) {
+            const first = plan.descents.findIndex((x) => x.part === p);
+            let end = first;
+            while (end < N && plan.descents[end].part === p) end++;
+            if (first >= 0 && rp() < 0.5) jobs.push({ fromDescent: first + Math.floor(rp() * (end - first)), untilDescent: end });
+          }
           for (const opts of jobs) {
-            const tag = `${tagCase} camada ${plan.layer?.penId} ${opts.part !== undefined ? `parte ${opts.part}` : opts.fromDescent !== undefined ? `retomada ${opts.fromDescent}` : "inteiro"}`;
+            const tag = `${tagCase} camada ${plan.layer?.penId} ${opts.part !== undefined ? `parte ${opts.part}` : opts.fromDescent !== undefined ? `retomada ${opts.fromDescent}${opts.untilDescent !== undefined ? ` ate ${opts.untilDescent}` : ""}` : "inteiro"}`;
             const lines = generateGcode(plan, profile, { ...META, job }, opts).lines.map((l) => l.text);
             stats.files++;
             if (opts.part !== undefined) stats.parts++;
             if (opts.fromDescent !== undefined) stats.resumes++;
+            if (opts.untilDescent !== undefined) stats.partResumes++;
             if (lines.includes("; servo descansa antes de recomecar")) stats.rests++;
             if (lines.includes("; reaquece o servo")) stats.rewarm++;
             if (lines.includes("; cruz de registro em ida e volta")) stats.cross++;
@@ -822,6 +835,7 @@ describe("FIRME — sorteio: arquivo inteiro, cada parte e retomadas de várias 
       expect(stats.files).toBeGreaterThan(1200);
       expect(stats.parts).toBeGreaterThan(100);
       expect(stats.resumes).toBeGreaterThan(900);
+      expect(stats.partResumes).toBeGreaterThan(40);
       expect(stats.checkpoints).toBeGreaterThan(300);
       expect(stats.waits).toBeGreaterThan(20000);
       expect(stats.rests).toBeGreaterThan(300);

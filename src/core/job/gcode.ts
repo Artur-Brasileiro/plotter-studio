@@ -22,6 +22,12 @@ export interface GcodeOptions {
    * Ignora `part`.
    */
   readonly fromDescent?: number;
+  /**
+   * Só com `fromDescent`: a retomada para ANTES desta descida (índice em `plan.descents`), em vez de ir
+   * até o fim. É a retomada de uma parte: continua de onde parou até o fim daquela parte, e a próxima
+   * parte vai no arquivo dela. Valor fora do intervalo vale como "até o fim".
+   */
+  readonly untilDescent?: number;
 }
 
 export interface GcodeLine {
@@ -123,7 +129,9 @@ export function generateGcode(plan: JobPlan, profile: MachineProfile, meta: Gcod
   // na retomada, a 1ª cruz de registro é refeita antes de continuar
   const redoCross = resume && from > 0 && plan.strokes[plan.descents[0].first]?.drawingId === REGISTRATION_ID;
   const part = resume ? undefined : opts.part;
-  const descents = resume ? [...(redoCross ? [plan.descents[0]] : []), ...plan.descents.slice(from)] : part === undefined ? plan.descents : plan.descents.filter((d) => d.part === part);
+  // retomada de uma parte: até antes da 1ª descida da parte seguinte (sempre pelo menos a descida `from`)
+  const until = resume && opts.untilDescent !== undefined && opts.untilDescent > from && opts.untilDescent < plan.descents.length ? Math.trunc(opts.untilDescent) : plan.descents.length;
+  const descents = resume ? [...(redoCross ? [plan.descents[0]] : []), ...plan.descents.slice(from, until)] : part === undefined ? plan.descents : plan.descents.filter((d) => d.part === part);
   /** Descidas, no começo do arquivo, que vêm logo depois do aquecimento: sem descanso nem checkpoint */
   const lead = redoCross ? 2 : 1;
 
@@ -143,6 +151,7 @@ export function generateGcode(plan: JobPlan, profile: MachineProfile, meta: Gcod
   if (resume) {
     const at = plan.strokes[plan.descents[from].first]?.points[0];
     push(`; RETOMADA: continua da descida ${from + 1} de ${plan.descents.length}`);
+    if (until < plan.descents.length) push(`; e para antes da descida ${until + 1} (fim da parte)`);
     const steps = [warm ? "aquecimento do servo" : "", redoCross ? "cruz EM CIMA da ja feita" : "", at ? `continua do traco que comeca em ${xy(at)}` : ""].filter(Boolean);
     steps.forEach((s, i) => push(`; ${i + 1}o: ${s}`));
   }
